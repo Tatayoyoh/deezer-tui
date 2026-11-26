@@ -29,6 +29,9 @@
       "Bash(sh -n release.sh)",
       "Bash(command -v shellcheck)",
       "Bash(shellcheck release.sh)"
+    ],
+    "deny": [
+      "Read(./target/**)"
     ]
   }
 }

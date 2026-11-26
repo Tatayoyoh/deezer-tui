@@ -37,7 +37,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ## Features
 
 ✅ Login through deezer.com<br>
-✅ A lot of [shortcuts](#useful-shortcuts) [`?`]<br>
+✅ A lot of [shortcuts](#useful-shortcuts)<br>
 ✅ Mouse events<br>
 ✅ Background player<br>
 ✅ Themes, from official Deezer themes<br>
@@ -54,6 +54,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 
 ## Useful shortcuts
 
+* Show shortcut list [`?`]
 * settings [`ctrl+o`] or `escape` on main window
 * background mode [`ctrl+z`]
 * Deezer Flow [`f`]
