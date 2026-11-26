@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Reopening the window keeps your place: sub-tabs, cursors, filters and search text
+
 ## [1.22.0] - 2026-12-06
 
 ### Added

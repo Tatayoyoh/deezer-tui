@@ -40,7 +40,7 @@ use deezer_core::offline::OfflineTrack;
 use crate::protocol::{
     pid_path, read_line, socket_path, ActiveTab, Command, DaemonSnapshot, ExploreCategory,
     FavoritesCategory, GenreDetailSubTab, GenreItem, MoodEntry, NavOverlay, OfflineCategory,
-    RadioItem, Screen, SearchCategory, ServerMessage,
+    PageMemory, RadioItem, Screen, SearchCategory, ServerMessage, ViewMemory,
 };
 use crate::terminal_text::sanitize;
 use crate::theme::{Theme, ThemeId};
@@ -730,7 +730,7 @@ fn contains(rect: Rect, col: u16, row: u16) -> bool {
 }
 
 /// Display order of the playlist detail modal's tracks, cycled with `o`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum PlaylistSort {
     /// The playlist's own order.
     #[default]
@@ -1005,7 +1005,7 @@ pub(crate) fn fuzzy_match(query: &str, target: &str) -> bool {
 
 impl ViewState {
     fn from_snapshot(snap: &DaemonSnapshot) -> Self {
-        Self {
+        let mut view = Self {
             screen: snap.screen,
             active_tab: snap.active_tab,
             status: snap.status,
@@ -1135,6 +1135,80 @@ impl ViewState {
             login_profile_rows: Cell::new(None),
             click: RefCell::default(),
             scroll: RefCell::default(),
+        };
+        view.restore_memory(&snap.view_memory);
+        view
+    }
+
+    /// The client-only part of the current page, for the daemon to keep.
+    fn memory(&self) -> ViewMemory {
+        let pages = self
+            .overlay_stack
+            .iter()
+            .chain(self.overlay.as_ref())
+            .filter_map(|o| match *o {
+                Overlay::GenreDetail { sub_tab, selected } => {
+                    Some(PageMemory { sub_tab, selected })
+                }
+                Overlay::PlaylistDetail { selected } => Some(PageMemory {
+                    selected,
+                    ..PageMemory::default()
+                }),
+                _ => None,
+            })
+            .collect();
+        ViewMemory {
+            search_input: self.search_input.clone(),
+            favorites_filter: self.favorites_filter_input.clone(),
+            favorites_selected: self.favorites_filter_selected,
+            radio_filter: self.radio_filter_input.clone(),
+            genres_filter: self.genres_filter_input.clone(),
+            offline_filter: self.offline_filter_input.clone(),
+            offline_selected: self.offline_filter_selected,
+            album_selected: self.album_detail_selected,
+            artist_selected: self.artist_detail_selected,
+            artist_sub_tab: self.artist_detail_sub_tab,
+            playlist_filter: self.playlist_detail_filter_input.clone(),
+            playlist_sort: self.playlist_detail_sort,
+            pages,
+        }
+    }
+
+    fn restore_memory(&mut self, memory: &ViewMemory) {
+        // Filtering resets these cursors; the daemon's values are still right.
+        let (radios_selected, genres_selected) = (self.radios_selected, self.genres_selected);
+        self.search_input = memory.search_input.clone();
+        self.favorites_filter_input = memory.favorites_filter.clone();
+        self.favorites_filter_selected = memory.favorites_selected;
+        self.apply_favorites_filter();
+        self.radio_filter_input = memory.radio_filter.clone();
+        self.apply_radio_filter();
+        self.radios_selected = radios_selected;
+        self.genres_filter_input = memory.genres_filter.clone();
+        self.apply_genres_filter();
+        self.genres_selected = genres_selected;
+        self.offline_filter_input = memory.offline_filter.clone();
+        self.offline_filter_selected = memory.offline_selected;
+        self.album_detail_selected = memory.album_selected;
+        self.artist_detail_selected = memory.artist_selected;
+        self.artist_detail_sub_tab = memory.artist_sub_tab;
+        self.playlist_detail_filter_input = memory.playlist_filter.clone();
+        self.playlist_detail_sort = memory.playlist_sort;
+        let mut pages = memory.pages.iter();
+        for overlay in self.overlay_stack.iter_mut().chain(self.overlay.as_mut()) {
+            match overlay {
+                Overlay::GenreDetail { sub_tab, selected } => {
+                    if let Some(page) = pages.next() {
+                        (*sub_tab, *selected) = (page.sub_tab, page.selected);
+                    }
+                }
+                Overlay::PlaylistDetail { selected } => {
+                    if let Some(page) = pages.next() {
+                        *selected = page.selected;
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1594,6 +1668,7 @@ impl ViewState {
             self.login_mode = LoginMode::Button;
             self.login_input.clear();
             self.login_cursor = 0;
+            self.search_input.clear();
             self.overlay = None;
             self.overlay_stack.clear();
             self.popup = None;
@@ -2249,6 +2324,7 @@ impl Client {
         let mut send_shutdown = false;
         let mut update_check_done = !update_check;
         let mut prev_over_image = false;
+        let mut saved_memory = self.view.memory();
 
         while running {
             ensure_raw_mode();
@@ -2418,6 +2494,19 @@ impl Client {
                     running = false;
                     break;
                 }
+            }
+
+            // Saved as it changes: closing the window kills the client without
+            // giving it a chance to save on exit.
+            let memory = self.view.memory();
+            if running && memory != saved_memory {
+                let cmd = Command::SaveViewMemory {
+                    memory: memory.clone(),
+                };
+                if let Err(e) = self.send_cmd(&cmd).await {
+                    debug!("Send view memory error: {e}");
+                }
+                saved_memory = memory;
             }
 
             if !running {
@@ -6473,6 +6562,30 @@ mod tests {
         let key = Theme::shortcut_key();
         assert_eq!(buffer[(x, y)].fg, key.fg.unwrap());
         assert_eq!(buffer[(x + 2, y)].fg, Theme::dim().fg.unwrap());
+    }
+
+    #[test]
+    fn reopened_window_keeps_sub_tab_cursor_and_filter() {
+        let snap = DaemonSnapshot {
+            screen: Screen::Main,
+            nav_overlay: Some(NavOverlay::GenreDetail),
+            genres_selected: 2,
+            ..DaemonSnapshot::default()
+        };
+        let mut view = ViewState::from_snapshot(&snap);
+        view.overlay = Some(Overlay::GenreDetail {
+            sub_tab: GenreDetailSubTab::NewReleases,
+            selected: 4,
+        });
+        view.genres_filter_input = "rock".into();
+
+        let reopened = ViewState::from_snapshot(&DaemonSnapshot {
+            view_memory: view.memory(),
+            ..snap
+        });
+        assert_eq!(reopened.overlay, view.overlay);
+        assert_eq!(reopened.genres_filter_input, "rock");
+        assert_eq!(reopened.genres_selected, 2);
     }
 
     #[tokio::test]

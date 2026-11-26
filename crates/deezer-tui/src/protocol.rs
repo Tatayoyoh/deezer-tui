@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -11,6 +12,8 @@ use deezer_core::api::models::{
 use deezer_core::offline::OfflineTrack;
 use deezer_core::player::eq::EqSettings;
 use deezer_core::player::state::{PlaybackStatus, RepeatMode};
+
+use crate::client::PlaylistSort;
 
 /// Commands sent from the TUI client to the daemon.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,12 +195,42 @@ pub enum Command {
     PopNavOverlay,
     /// Clear the entire navigation overlay stack (e.g. when entering a new top-level detail).
     ClearNavOverlayStack,
+    /// Remember the client's cursors and filters for the next reconnection.
+    SaveViewMemory { memory: ViewMemory },
     /// Change the preferred audio quality (persisted to config). Takes effect on next track.
     SetQuality { quality: AudioQuality },
     /// Replace the equalizer settings (applied live, persisted to config).
     SetEqualizer { settings: EqSettings },
     /// Graceful shutdown — daemon exits.
     Shutdown,
+}
+
+/// Client-side view state (cursors, sub-tabs, filters) the daemon keeps so a
+/// reopened window shows the same page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewMemory {
+    pub search_input: String,
+    pub favorites_filter: String,
+    pub favorites_selected: usize,
+    pub radio_filter: String,
+    pub genres_filter: String,
+    pub offline_filter: String,
+    pub offline_selected: usize,
+    pub album_selected: usize,
+    pub artist_selected: usize,
+    pub artist_sub_tab: ArtistSubTab,
+    pub playlist_filter: String,
+    pub playlist_sort: PlaylistSort,
+    /// One entry per open genre or playlist page, bottom of the stack first.
+    pub pages: Vec<PageMemory>,
+}
+
+/// Position within a genre or playlist page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageMemory {
+    pub sub_tab: GenreDetailSubTab,
+    pub selected: usize,
 }
 
 /// Navigation overlays that are persisted in the daemon across client reconnections.
@@ -553,6 +586,8 @@ pub struct DaemonSnapshot {
     pub nav_overlay: Option<NavOverlay>,
     #[serde(default)]
     pub nav_overlay_stack: Vec<NavOverlay>,
+    #[serde(default)]
+    pub view_memory: ViewMemory,
 
     // UI hints
     #[serde(default)]
@@ -650,6 +685,7 @@ impl Default for DaemonSnapshot {
             genre_detail_loading: false,
             nav_overlay: None,
             nav_overlay_stack: Vec::new(),
+            view_memory: ViewMemory::default(),
             status_msg: None,
             login_error: None,
             login_loading: false,

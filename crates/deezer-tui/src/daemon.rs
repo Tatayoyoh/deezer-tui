@@ -290,6 +290,7 @@ pub struct Daemon {
     // Navigation overlay stack (persisted across client reconnections)
     nav_overlay: Option<crate::protocol::NavOverlay>,
     nav_overlay_stack: Vec<crate::protocol::NavOverlay>,
+    view_memory: crate::protocol::ViewMemory,
 
     // Player
     player_state: Arc<Mutex<PlayerState>>,
@@ -458,6 +459,7 @@ impl Daemon {
 
             nav_overlay: None,
             nav_overlay_stack: Vec::new(),
+            view_memory: Default::default(),
 
             eq,
             player_state: Arc::new(Mutex::new(PlayerState {
@@ -1414,6 +1416,9 @@ impl Daemon {
                 self.nav_overlay = None;
                 self.nav_overlay_stack.clear();
             }
+            Command::SaveViewMemory { memory } => {
+                self.view_memory = memory;
+            }
             Command::Shutdown => {
                 // Handled in the main loop
             }
@@ -1506,6 +1511,7 @@ impl Daemon {
             genre_detail_loading: self.genre_detail_loading,
             nav_overlay: self.nav_overlay.clone(),
             nav_overlay_stack: self.nav_overlay_stack.clone(),
+            view_memory: self.view_memory.clone(),
             status_msg: self.status_msg.clone(),
             login_error: self.login_error.clone(),
             login_loading: self.login_loading,
@@ -1563,6 +1569,7 @@ impl Daemon {
         self.playlists.clear();
         self.nav_overlay = None;
         self.nav_overlay_stack.clear();
+        self.view_memory = Default::default();
         self.status_msg = None;
         self.login_error = None;
         self.login_loading = false;
