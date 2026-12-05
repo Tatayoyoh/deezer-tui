@@ -30,27 +30,34 @@ pub async fn get_genre_releases(
     parse_genre_releases(&page)
 }
 
+/// Public API genre id → `deezer.com/en/channels/{slug}`. Genres left out
+/// have no channel page, or one without a new releases row.
+const GENRE_CHANNELS: [(u64, &str); 18] = [
+    (2, "afro"),
+    (52, "french"),
+    (75, "brazilian"),
+    (84, "country"),
+    (85, "alternative"),
+    (98, "classical"),
+    (106, "electronic"),
+    (113, "dance"),
+    (116, "rap"),
+    (129, "jazz"),
+    (132, "pop"),
+    (144, "reggae"),
+    (152, "rock"),
+    (153, "blues"),
+    (165, "rnb"),
+    (197, "latin"),
+    (464, "metal"),
+    (466, "folk"),
+];
+
 fn genre_channel(genre_id: u64) -> Option<&'static str> {
-    Some(match genre_id {
-        2 => "afro",
-        75 => "brazilian",
-        84 => "country",
-        85 => "alternative",
-        98 => "classical",
-        106 => "electronic",
-        113 => "dance",
-        116 => "rap",
-        129 => "jazz",
-        132 => "pop",
-        144 => "reggae",
-        152 => "rock",
-        153 => "blues",
-        165 => "rnb",
-        197 => "latin",
-        464 => "metal",
-        466 => "folk",
-        _ => return None,
-    })
+    GENRE_CHANNELS
+        .iter()
+        .find(|(id, _)| *id == genre_id)
+        .map(|(_, slug)| *slug)
 }
 
 async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<String, DeezerError> {
@@ -218,6 +225,40 @@ mod tests {
             .collect();
 
         assert_eq!(ids, ["1", "2"]);
+    }
+
+    /// Scraping check, to run before a release: the pages' layout is
+    /// Deezer's to change. Some channels (blues) have no new releases row.
+    #[tokio::test]
+    #[ignore = "live: fetches deezer.com channel pages"]
+    async fn channel_pages_still_list_new_releases() {
+        let http = crate::player::stream::new_cdn_client().unwrap();
+        assert!(
+            !get_new_releases(&http).await.unwrap().is_empty(),
+            "Discovery feed is empty"
+        );
+        let mut missing = Vec::new();
+        for (id, slug) in GENRE_CHANNELS {
+            match get_genre_releases(&http, id).await {
+                Ok(albums) if !albums.is_empty() => {}
+                Ok(_) => missing.push(format!("{slug}: no new releases row")),
+                Err(e) => missing.push(format!("{slug}: {e}")),
+            }
+        }
+        assert!(
+            GENRE_CHANNELS.len() - missing.len() >= 12,
+            "genre pages without new releases: {missing:#?}"
+        );
+        if !missing.is_empty() {
+            eprintln!("genre pages without new releases: {missing:#?}");
+        }
+    }
+
+    #[test]
+    fn maps_genres_to_their_channel_page() {
+        assert_eq!(genre_channel(52), Some("french"));
+        assert_eq!(genre_channel(152), Some("rock"));
+        assert_eq!(genre_channel(0), None);
     }
 
     #[test]

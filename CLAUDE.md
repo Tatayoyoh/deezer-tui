@@ -79,7 +79,7 @@ rodio → cpal → OS audio. Linux: ALSA (`libasound2`). macOS: CoreAudio. Windo
 - Tabs (`ActiveTab`): Search, Favorites, Explore, Downloads. Player bar always visible at bottom. `h`/`l` switch category:
   - Search: All, Tracks, Artists, Albums, Playlists, Podcasts, Episodes, Profiles
   - Favorites: Recently Played, Tracks, Artists, Albums, Playlists, Following
-  - Explore: Moods, Categories, Radios, Discovery (new releases scraped from public `deezer.com/en/channels/*` pages, `api/releases.rs`; feed reused 4 h, re-selecting Discovery reloads it)
+  - Explore: Moods, Categories, Radios, Discovery (new releases scraped from public `deezer.com/en/channels/*` pages, `api/releases.rs`, genre id → slug in `GENRE_CHANNELS`; feed reused 4 h, re-selecting Discovery reloads it)
 - Login screen when no credentials: pixel-art logo, ARL or email/password, `w` = web login. Deezer Family admin ARL → profile picker; choice in `config.family_profile_id`, profile JWT via `auth.deezer.com/login/arl` with `account_id`. Profile list fetched at login, before the profile switch; Settings → Change profile (`SwitchFamilyProfile`) only with ≥2 selectable profiles (`family_switchable`), re-logs without profile; picker `Esc` → back to `family_profile_previous`, else Logout. Test without admin account: debug build + `DEEZER_TUI_FAKE_FAMILY=N` → any account = admin with N profiles (own + N-1 fake, fake ones fail to log in, no Deezer call).
 - Overlays: context menu, queue, album / artist / playlist / genre detail, help, settings (themes), equalizer, info.
 - Info modal opens by itself on first launch of new version, with release notes since last version used (`release_notes.rs`: CHANGELOG embedded via `include_str!`, last version in `<config_dir>/last_version`).
@@ -119,7 +119,8 @@ Release with **`./release.sh X.Y.Z`** only — never bump version, write version
 Before running:
 1. `[Unreleased]` in `CHANGELOG.md` holds release entries, under `### Added`, `### Changed`, `### Fixed`, `### Removed`
 2. `cargo fmt && cargo build --release`
-3. **Commit** everything for release, `CHANGELOG.md` included: script stashes uncommitted tracked changes → left out of release commit
+3. Scraping still works (Discovery + genre new releases, network): `cargo test -p deezer-core channel_pages_still_list_new_releases -- --ignored --nocapture`. Other ignored tests need an ARL.
+4. **Commit** everything for release, `CHANGELOG.md` included: script stashes uncommitted tracked changes → left out of release commit
 
 ## Changelog
 
