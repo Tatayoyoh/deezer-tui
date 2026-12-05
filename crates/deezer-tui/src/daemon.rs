@@ -110,7 +110,13 @@ enum AsyncResult {
     PlaylistDeleteError(String),
     DislikeOk,
     DislikeError(String),
-    MixReady(Vec<TrackData>),
+    /// Mix inspired by `seed_id`. If the seed is the track playing, it keeps
+    /// playing and the mix replaces the rest of the queue; otherwise the mix
+    /// starts from its first track.
+    MixReady {
+        seed_id: String,
+        tracks: Vec<TrackData>,
+    },
     MixError(String),
     /// Mix for a track already playing: appended after it, without restarting
     /// playback.
@@ -2127,7 +2133,10 @@ impl Daemon {
             let client = client.lock().await;
             match client.get_smart_radio(&track_id).await {
                 Ok(tracks) => {
-                    let _ = tx.send(AsyncResult::MixReady(tracks));
+                    let _ = tx.send(AsyncResult::MixReady {
+                        seed_id: track_id,
+                        tracks,
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncResult::MixError(e.to_string()));
@@ -3421,8 +3430,35 @@ impl Daemon {
                 AsyncResult::DislikeError(err) => {
                     self.status_msg = Some(t().fmt_error(t().status_dislike_error, &err));
                 }
-                AsyncResult::MixReady(tracks) => {
-                    if tracks.is_empty() {
+                AsyncResult::MixReady { seed_id, tracks } => {
+                    let playing_seed = self.player_state.lock().ok().and_then(|state| {
+                        state.current_track.clone().filter(|track| {
+                            state.status != PlaybackStatus::Stopped && track.track_id == seed_id
+                        })
+                    });
+                    if let Some(current) = playing_seed {
+                        // Restarting the seed would replay what is already
+                        // playing: keep it and swap the queue behind it.
+                        let queue = queue_behind_playing(current, tracks);
+                        let added = queue.len() - 1;
+                        if added == 0 {
+                            self.status_msg = Some(t().status_no_mix_tracks.into());
+                        } else {
+                            self.flow_active = false;
+                            self.active_mood = None;
+                            let len = queue.len();
+                            let shuffle = {
+                                let mut state = self.player_state.lock().unwrap();
+                                state.queue = queue;
+                                state.queue_index = 0;
+                                state.shuffle
+                            };
+                            if shuffle {
+                                self.rebuild_shuffle_order(len, 0);
+                            }
+                            self.status_msg = Some(t().fmt_mix_tracks(added));
+                        }
+                    } else if tracks.is_empty() {
                         self.status_msg = Some(t().status_no_mix_tracks.into());
                     } else {
                         self.status_msg = Some(t().fmt_mix_tracks(tracks.len()));
@@ -4433,6 +4469,15 @@ fn playlist_queue(tracks: &[TrackData], index: usize, order: &[usize]) -> (Vec<T
 /// Resolve a track's CDN URL (token refresh and FALLBACK included) and start
 /// streaming it. Returns the stream, the track as served (keeping the identity
 /// that was requested) and the quality obtained.
+/// Queue for a mix inspired by the track playing right now: that track stays
+/// first, followed by the mix without the seed (Deezer lists it first).
+fn queue_behind_playing(playing: TrackData, mix: Vec<TrackData>) -> Vec<TrackData> {
+    let seed_id = playing.track_id.clone();
+    std::iter::once(playing)
+        .chain(mix.into_iter().filter(|t| t.track_id != seed_id))
+        .collect()
+}
+
 async fn fetch_stream(
     client: Arc<tokio::sync::Mutex<DeezerClient>>,
     cdn_http: deezer_core::CdnClient,
@@ -4563,7 +4608,7 @@ async fn fetch_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::{forward_candidates, playlist_queue, shuffled_indices};
+    use super::{forward_candidates, playlist_queue, queue_behind_playing, shuffled_indices};
     use deezer_core::api::models::TrackData;
 
     fn track(id: &str) -> TrackData {
@@ -4577,6 +4622,15 @@ mod tests {
 
     fn ids(queue: &[TrackData]) -> Vec<&str> {
         queue.iter().map(|t| t.track_id.as_str()).collect()
+    }
+
+    #[test]
+    fn mix_of_the_playing_track_keeps_it_first_without_duplicating_it() {
+        let queue =
+            queue_behind_playing(track("seed"), vec![track("seed"), track("a"), track("b")]);
+        assert_eq!(ids(&queue), vec!["seed", "a", "b"]);
+        let queue = queue_behind_playing(track("seed"), vec![track("seed")]);
+        assert_eq!(ids(&queue), vec!["seed"]);
     }
 
     #[test]

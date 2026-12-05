@@ -8,9 +8,10 @@ All notable changes to this project will be documented in this file.
 - Deezer Family: choose a profile after login, remembered across launches
 - Explore > Discovery: Deezer's new album releases, newest first (`x` for the album menu)
 - Category pages: New releases tab
-- `m Mix` button in the player bar (or `m`) starts a mix inspired by the playing track
+- `m Mix` in the player bar (or `m`, also in album / playlist / queue views): mix inspired by the focused track, or the playing one
 
 ### Fixed
+- Mix inspired by the playing track (track menu) no longer restarts it: the mix follows it in the queue
 - Config file holding your login is now readable only by you
 - No more debug files with your account data left in `/tmp`
 

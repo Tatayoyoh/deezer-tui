@@ -3025,7 +3025,7 @@ impl Client {
             KeyCode::Char('f') => KeyAction::SendCommand(Command::StartFlow),
 
             // Mix inspired by the playing track
-            KeyCode::Char('m') => self.start_mix_from_playing(),
+            KeyCode::Char('m') => self.start_mix_focused_or_playing(),
 
             // Toggle favorite / like for focused track or playing track
             KeyCode::Char('L') | KeyCode::Char('l') => self.toggle_like_focused_or_playing(),
@@ -3424,14 +3424,72 @@ impl Client {
         }
     }
 
-    /// Start a mix inspired by the playing track, if any.
-    fn start_mix_from_playing(&mut self) -> KeyAction {
-        match self.view.current_track {
-            Some(ref track) => KeyAction::SendCommand(Command::StartMix {
+    /// Start a mix inspired by the focused track, or by the playing one when
+    /// the cursor is not on a track. The daemon keeps the playing track going
+    /// when it is the seed.
+    fn start_mix_focused_or_playing(&self) -> KeyAction {
+        match self.focused_track().or(self.view.current_track.as_ref()) {
+            Some(track) => KeyAction::SendCommand(Command::StartMix {
                 track_id: track.track_id.clone(),
             }),
             None => KeyAction::Continue,
         }
+    }
+
+    /// Track under the cursor in the open overlay or the main list, if the
+    /// focused row is a track.
+    fn focused_track(&self) -> Option<&TrackData> {
+        let view = &self.view;
+        if let Some(ref overlay) = view.overlay {
+            return match overlay {
+                Overlay::AlbumDetail { .. } => view
+                    .album_detail
+                    .as_ref()?
+                    .tracks
+                    .get(view.album_detail_selected),
+                Overlay::ArtistDetail if view.artist_detail_sub_tab == ArtistSubTab::TopTracks => {
+                    view.artist_detail
+                        .as_ref()?
+                        .top_tracks
+                        .get(view.artist_detail_selected)
+                }
+                Overlay::PlaylistDetail { selected } => view
+                    .playlist_detail_tracks_filtered()
+                    .get(*selected)
+                    .map(|(_, track)| *track),
+                Overlay::GenreDetail { sub_tab, selected }
+                    if *sub_tab == GenreDetailSubTab::Tracks =>
+                {
+                    view.genre_detail.as_ref()?.tracks.get(*selected)
+                }
+                Overlay::WaitingList { selected } => view.queue.get(*selected),
+                _ => None,
+            };
+        }
+        if view.screen != Screen::Main || view.popup.is_some() {
+            return None;
+        }
+        let item = match view.active_tab {
+            ActiveTab::Search => view.search_display.get(view.search_selected),
+            ActiveTab::Favorites
+                if matches!(
+                    view.favorites_category,
+                    FavoritesCategory::Tracks | FavoritesCategory::RecentlyPlayed
+                ) =>
+            {
+                if view.favorites_filter_active() {
+                    view.favorites_filtered
+                        .get(view.favorites_filter_selected)
+                        .map(|(_, item)| item)
+                } else {
+                    view.favorites_display.get(view.favorites_selected)
+                }
+            }
+            _ => None,
+        }?;
+        item.track
+            .as_ref()
+            .filter(|_| item.kind() == ItemKind::Track)
     }
 
     /// Toggle favorite for the currently focused track in any list/overlay, or
@@ -3610,6 +3668,7 @@ impl Client {
             KeyCode::Char('b') => Command::PrevTrack,
             KeyCode::Char('s') => Command::ToggleShuffle,
             KeyCode::Char('r') => Command::CycleRepeat,
+            KeyCode::Char('m') => return Some(self.start_mix_focused_or_playing()),
             KeyCode::Char('L') => {
                 if let Some(ref track) = self.view.current_track {
                     let is_fav = self.view.is_track_favorite(&track.track_id);
@@ -5504,7 +5563,7 @@ impl Client {
                 KeyAction::Continue
             }
             ClickTarget::FlowChip => KeyAction::SendCommand(Command::StartFlow),
-            ClickTarget::MixChip => self.start_mix_from_playing(),
+            ClickTarget::MixChip => self.start_mix_focused_or_playing(),
             ClickTarget::ToggleLikeCurrentTrack => {
                 if let Some(ref track) = self.view.current_track {
                     let track_id = track.track_id.clone();
@@ -5941,6 +6000,99 @@ mod tests {
         assert_eq!(view.family_profile_selected, 0);
     }
 
+    /// A client wired to a dead socket, for driving key/click handling.
+    fn test_client(snapshot: &DaemonSnapshot) -> Client {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let (_, writer) = socket.into_split();
+        let (_, server_rx) = mpsc::unbounded_channel();
+        let (image_tx, image_rx) = mpsc::unbounded_channel();
+        Client {
+            view: ViewState::from_snapshot(snapshot),
+            server_rx,
+            writer,
+            picker: Picker::halfblocks(),
+            image_tx,
+            image_rx,
+            image_cache: HashMap::new(),
+            last_click: None,
+            last_terminal_title: String::new(),
+        }
+    }
+
+    fn test_track(id: &str) -> TrackData {
+        serde_json::from_value(serde_json::json!({
+            "SNG_ID": id,
+            "SNG_TITLE": format!("Title {id}"),
+            "ART_NAME": "artist",
+        }))
+        .unwrap()
+    }
+
+    fn mix_seed(action: KeyAction) -> Option<String> {
+        match action {
+            KeyAction::SendCommand(Command::StartMix { track_id }) => Some(track_id),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mix_key_seeds_from_the_focused_track_then_the_playing_one() {
+        let m = || KeyEvent::from(KeyCode::Char('m'));
+        // Nothing playing: the focused search result seeds the mix.
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            search_display: vec![
+                DisplayItem::from_track(&test_track("1")),
+                DisplayItem::from_track(&test_track("2")),
+            ],
+            search_selected: 1,
+            ..DaemonSnapshot::default()
+        });
+        assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("2"));
+
+        // Focus on another track than the one playing: the focused one wins.
+        client.view.current_track = Some(test_track("9"));
+        client.view.search_selected = 0;
+        assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("1"));
+
+        // No track row focused: fall back to the playing track.
+        client.view.search_display.clear();
+        assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("9"));
+
+        // Inside a detail overlay too.
+        client.view.overlay = Some(Overlay::WaitingList { selected: 1 });
+        client.view.queue = vec![test_track("9"), test_track("5")];
+        assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("5"));
+    }
+
+    #[tokio::test]
+    async fn mix_shortcut_uses_the_theme_shortcut_style() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| ui::draw(frame, &mut client.view))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let label: Vec<String> = format!("m {}", t().mix).chars().map(String::from).collect();
+        let width = buffer.area.width;
+        let (x, y) = (0..buffer.area.height)
+            .flat_map(|y| (0..width - label.len() as u16).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                label
+                    .iter()
+                    .enumerate()
+                    .all(|(i, c)| buffer[(x + i as u16, y)].symbol() == c)
+            })
+            .expect("Mix shortcut drawn");
+        let key = Theme::shortcut_key();
+        assert_eq!(buffer[(x, y)].fg, key.fg.unwrap());
+        assert_eq!(buffer[(x + 2, y)].fg, Theme::dim().fg.unwrap());
+    }
+
     #[tokio::test]
     async fn discovery_activates_the_album_in_the_clicked_row() {
         let albums =
@@ -5959,21 +6111,7 @@ mod tests {
             new_releases: albums.into(),
             ..DaemonSnapshot::default()
         };
-        let (socket, _peer) = UnixStream::pair().unwrap();
-        let (_, writer) = socket.into_split();
-        let (_, server_rx) = mpsc::unbounded_channel();
-        let (image_tx, image_rx) = mpsc::unbounded_channel();
-        let mut client = Client {
-            view: ViewState::from_snapshot(&snapshot),
-            server_rx,
-            writer,
-            picker: Picker::halfblocks(),
-            image_tx,
-            image_rx,
-            image_cache: HashMap::new(),
-            last_click: None,
-            last_terminal_title: String::new(),
-        };
+        let mut client = test_client(&snapshot);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| ui::draw(frame, &mut client.view))

@@ -184,25 +184,17 @@ pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
         Span::styled(format!(" {}  ", repeat_label), repeat_style),
     ]);
 
-    // Mix chip: starts a mix inspired by the playing track. Dimmed when
-    // nothing is loaded, since there is no track to seed the mix.
-    let chip_style = Theme::shortcut_flow_chip();
-    let mix_style = if view.current_track.is_some() {
-        chip_style
-    } else {
-        Theme::dim()
-    };
-    let mix_label = format!(" m {} ", s.mix);
+    // Mix: a regular shortcut (key + dim label), next to the Flow chip.
+    let mix_label = format!("m {} ", s.mix);
     let mix_width = mix_label.chars().count() as u16;
     let mix_chip = Line::from(vec![
-        Span::styled(" ", mix_style),
-        Span::styled("m", mix_style.add_modifier(Modifier::UNDERLINED)),
-        Span::styled(format!(" {} ", s.mix), mix_style),
+        Span::styled("m", key),
+        Span::styled(format!(" {} ", s.mix), Theme::dim()),
     ]);
 
     // Flow is special: the whole "f Flow" chip is white on a secondary bg,
     // with only the "f" key underlined.
-    let flow_style = chip_style;
+    let flow_style = Theme::shortcut_flow_chip();
     let flow_label = format!(" f {} ", s.flow);
     let flow_width = flow_label.chars().count() as u16;
     let controls_right = Line::from(vec![
