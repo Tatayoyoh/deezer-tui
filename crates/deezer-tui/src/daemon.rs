@@ -2449,16 +2449,19 @@ impl Daemon {
         let http = self.cdn_http.clone();
 
         tokio::spawn(async move {
-            // The channel page is public: fetch it without cookies, before
-            // taking the client lock.
-            let new_releases = get_genre_releases(&http, genre_id)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!("new releases for genre {genre_id}: {e}");
-                    Vec::new()
-                });
-            let client = client.lock().await;
-            match client.get_genre_detail(genre_id, name).await {
+            // The channel page is public: fetch it without cookies, alongside
+            // the authenticated calls rather than before them.
+            let releases = genre_releases_within(
+                GENRE_RELEASES_TIMEOUT,
+                genre_id,
+                get_genre_releases(&http, genre_id),
+            );
+            let detail = async {
+                let client = client.lock().await;
+                client.get_genre_detail(genre_id, name).await
+            };
+            let (new_releases, detail) = tokio::join!(releases, detail);
+            match detail {
                 Ok(mut detail) => {
                     detail.new_releases = new_releases;
                     let _ = tx.send(AsyncResult::GenreDetailReady(detail));
@@ -4665,6 +4668,30 @@ async fn fetch_stream(
     }
 }
 
+/// Longest wait for a genre's channel page. Its albums only fill the New
+/// releases tab, so a slow page must not hold the whole genre back.
+const GENRE_RELEASES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A genre's new releases, or none when the page fails or takes longer than
+/// `limit`.
+async fn genre_releases_within(
+    limit: Duration,
+    genre_id: u64,
+    fetch: impl std::future::Future<Output = Result<Vec<AlbumData>, DeezerError>>,
+) -> Vec<AlbumData> {
+    match tokio::time::timeout(limit, fetch).await {
+        Ok(Ok(albums)) => albums,
+        Ok(Err(e)) => {
+            warn!("new releases for genre {genre_id}: {e}");
+            Vec::new()
+        }
+        Err(_) => {
+            warn!("new releases for genre {genre_id}: no answer after {limit:?}");
+            Vec::new()
+        }
+    }
+}
+
 /// How long Discovery's feed is reused before entering Explore loads it again.
 /// Deezer's new releases change mostly once a week.
 const NEW_RELEASES_TTL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -4751,10 +4778,32 @@ mod dev_fake_family {
 #[cfg(test)]
 mod tests {
     use super::{
-        forward_candidates, new_releases_stale, playlist_queue, queue_behind_playing,
-        shuffled_indices, NEW_RELEASES_TTL,
+        forward_candidates, genre_releases_within, new_releases_stale, playlist_queue,
+        queue_behind_playing, shuffled_indices, NEW_RELEASES_TTL,
     };
+    use deezer_core::api::models::{AlbumData, DeezerError};
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn a_slow_or_failed_genre_page_leaves_new_releases_empty() {
+        let album = AlbumData {
+            album_id: "1".into(),
+            title: "New".into(),
+            artist: "Artist".into(),
+            nb_tracks: 0,
+            release_date: String::new(),
+            nb_fan: 0,
+        };
+        let limit = Duration::from_millis(20);
+        let ok = genre_releases_within(limit, 152, async { Ok(vec![album.clone()]) }).await;
+        assert_eq!(ok.len(), 1);
+        let failed =
+            genre_releases_within(limit, 152, async { Err(DeezerError::Http("down".into())) })
+                .await;
+        assert!(failed.is_empty());
+        let hung = genre_releases_within(limit, 152, std::future::pending()).await;
+        assert!(hung.is_empty());
+    }
 
     #[test]
     fn discovery_reloads_only_a_missing_or_old_feed() {
