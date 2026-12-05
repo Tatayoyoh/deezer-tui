@@ -75,9 +75,8 @@ remembered for the next launch; favorites, playback, and Flow use that profile.
 Members with their own login credentials must log in separately.
 
 To change profiles, open Settings (`ctrl+o`) → Change profile, under Family
-account. If a remembered
-profile is no longer available, press `p` on the login error screen to choose
-another profile with the same ARL.
+account. If a remembered profile is no longer available, press `p` on the login
+error screen to choose another profile with the same ARL.
 
 For live API validation, provide `DEEZER_TEST_ARL` and `DEEZER_TEST_PROFILE_ID`
 through the environment, then run:
@@ -108,6 +107,22 @@ Build
 ```bash
 cargo build --release
 ```
+
+### Test Deezer Family profiles without an administrator account
+
+Debug builds read `DEEZER_TUI_FAKE_FAMILY=N`: any account then acts as a Family
+administrator with `N` profiles, your own plus `N-1` fake ones. Choosing a fake
+profile fails like a refused profile switch, without contacting Deezer. Release
+builds ignore the variable.
+
+```bash
+deezer-tui -q   # the daemon reads the variable when it starts
+cargo build && DEEZER_TUI_FAKE_FAMILY=2 ./target/debug/deezer-tui
+```
+
+`DEEZER_TUI_FAKE_FAMILY=1` gives an administrator with no other profile.
+Choosing your own profile stores it as `family_profile_id` in `config.json`:
+set it back to `null` once done.
 
 ## Made with our brave Claude Code
 
