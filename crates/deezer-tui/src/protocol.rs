@@ -23,6 +23,9 @@ pub enum Command {
     SelectFamilyProfile { profile_id: u64 },
     /// Retry login without the remembered Family profile.
     ChooseFamilyProfile,
+    /// From the main screen: drop the current profile's state and show the
+    /// Family profile picker again, keeping the ARL.
+    SwitchFamilyProfile,
     /// Search for tracks.
     Search { query: String },
     /// Play track at index from search results.
@@ -564,6 +567,10 @@ pub struct DaemonSnapshot {
     /// the administrator's ARL to pick another profile.
     #[serde(default)]
     pub family_profile_retry: bool,
+    /// Logged in with a Deezer Family administrator's ARL: Settings offers
+    /// "Change profile".
+    #[serde(default)]
+    pub family_enabled: bool,
     #[serde(default)]
     pub user_name: Option<String>,
     #[serde(default)]
@@ -644,6 +651,7 @@ impl Default for DaemonSnapshot {
             login_loading: false,
             family_profiles: Vec::new(),
             family_profile_retry: false,
+            family_enabled: false,
             user_name: None,
             is_offline: false,
         }

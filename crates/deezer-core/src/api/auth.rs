@@ -67,6 +67,12 @@ impl DeezerClient {
         Ok(session)
     }
 
+    /// Whether the logged-in ARL is a Deezer Family administrator's, i.e. it
+    /// can switch to the Family's profiles.
+    pub fn family_enabled(&self) -> bool {
+        self.family_enabled
+    }
+
     /// Selectable profiles only; independent members need their own login.
     pub async fn family_profiles(&self) -> Result<Vec<super::models::FamilyProfile>, DeezerError> {
         if !self.family_enabled {

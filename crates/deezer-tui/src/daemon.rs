@@ -42,10 +42,11 @@ const PREFETCH_MIN_AHEAD_SECS: f64 = 20.0;
 
 /// Async results from background tasks.
 enum AsyncResult {
-    LoginSuccess(
-        deezer_core::api::auth::Session,
-        Vec<deezer_core::api::models::FamilyProfile>,
-    ),
+    LoginSuccess {
+        session: deezer_core::api::auth::Session,
+        profiles: Vec<deezer_core::api::models::FamilyProfile>,
+        family_enabled: bool,
+    },
     LoginError(String),
     MasterKeyReady([u8; 16]),
     MasterKeyError(String),
@@ -200,6 +201,8 @@ pub struct Daemon {
     login_error: Option<String>,
     login_loading: bool,
     family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
+    /// The ARL is a Deezer Family administrator's: profiles can be switched.
+    family_enabled: bool,
     user_name: Option<String>,
 
     // Search state
@@ -379,6 +382,7 @@ impl Daemon {
             login_error: None,
             login_loading: false,
             family_profiles: Vec::new(),
+            family_enabled: false,
             user_name: None,
 
             search_results: Vec::new(),
@@ -1242,57 +1246,26 @@ impl Daemon {
             }
             Command::Logout => {
                 // Clear ARL, stop playback, return to login screen
+                self.reset_account_state();
                 self.config.arl = None;
-                self.config.family_profile_id = None;
-                self.family_profiles.clear();
-                // In-flight reads/playback from the old account must never
-                // populate the next profile's state or persistent cache.
-                (self.async_tx, self.async_rx) = tokio::sync::mpsc::unbounded_channel();
-                self.track_generation = self.track_generation.wrapping_add(1);
-                self.prefetch = None;
-                self.favorite_track_ids.clear();
-                self.favorite_artist_ids.clear();
-                self.favorite_album_ids.clear();
                 let _ = Config::update(|c| {
                     c.arl = None;
                     c.family_profile_id = None;
                 });
-                self.screen = Screen::Login;
-                self.user_name = None;
-                self.master_key = None;
-                self.engine = None;
-                if let Ok(mut state) = self.player_state.lock() {
-                    state.status = PlaybackStatus::Stopped;
-                    state.current_track = None;
-                    state.queue.clear();
-                    state.queue_index = 0;
+            }
+            Command::SwitchFamilyProfile => {
+                if self.screen == Screen::Main && self.family_enabled && !self.login_loading {
+                    if self.is_offline {
+                        self.status_msg = Some(t().no_internet.into());
+                    } else if let Some(arl) = self.config.arl.clone() {
+                        // Same clean slate as a logout, but the ARL stays: the
+                        // login runs again without a profile, which shows the
+                        // picker.
+                        self.reset_account_state();
+                        let _ = Config::update(|c| c.family_profile_id = None);
+                        self.start_login(arl);
+                    }
                 }
-                self.search_results.clear();
-                self.search_display.clear();
-                self.favorites.clear();
-                self.favorites_display.clear();
-                self.radios.clear();
-                self.genres.clear();
-                self.genre_detail = None;
-                self.playlists.clear();
-                self.nav_overlay = None;
-                self.nav_overlay_stack.clear();
-                self.status_msg = None;
-                self.login_error = None;
-                self.login_loading = false;
-                // Results of in-flight loads went down the dropped channel:
-                // clear their flags, or the guarded loads never restart.
-                self.search_loading = false;
-                self.favorites_loading = false;
-                self.new_releases_loading = false;
-                self.radios_loading = false;
-                self.moods_loading = false;
-                self.genres_loading = false;
-                self.offline_loading = false;
-                self.album_detail_loading = false;
-                self.artist_detail_loading = false;
-                self.playlist_detail_loading = false;
-                self.genre_detail_loading = false;
             }
             Command::LoadRadios => {
                 self.start_load_radios();
@@ -1518,9 +1491,63 @@ impl Daemon {
             family_profile_retry: self.login_error.is_some()
                 && self.config.arl.is_some()
                 && (self.config.family_profile_id.is_some() || !self.family_profiles.is_empty()),
+            family_enabled: self.family_enabled,
             user_name: self.user_name.clone(),
             is_offline: self.is_offline,
         }
+    }
+
+    /// Drop everything tied to the logged-in account (playback, lists,
+    /// favorites, in-flight results) and go back to the login screen. The ARL
+    /// itself is left to the caller.
+    fn reset_account_state(&mut self) {
+        self.config.family_profile_id = None;
+        self.family_profiles.clear();
+        self.family_enabled = false;
+        // In-flight reads/playback from the old account must never
+        // populate the next profile's state or persistent cache.
+        (self.async_tx, self.async_rx) = tokio::sync::mpsc::unbounded_channel();
+        self.track_generation = self.track_generation.wrapping_add(1);
+        self.prefetch = None;
+        self.favorite_track_ids.clear();
+        self.favorite_artist_ids.clear();
+        self.favorite_album_ids.clear();
+        self.screen = Screen::Login;
+        self.user_name = None;
+        self.master_key = None;
+        self.engine = None;
+        if let Ok(mut state) = self.player_state.lock() {
+            state.status = PlaybackStatus::Stopped;
+            state.current_track = None;
+            state.queue.clear();
+            state.queue_index = 0;
+        }
+        self.search_results.clear();
+        self.search_display.clear();
+        self.favorites.clear();
+        self.favorites_display.clear();
+        self.radios.clear();
+        self.genres.clear();
+        self.genre_detail = None;
+        self.playlists.clear();
+        self.nav_overlay = None;
+        self.nav_overlay_stack.clear();
+        self.status_msg = None;
+        self.login_error = None;
+        self.login_loading = false;
+        // Results of in-flight loads went down the dropped channel:
+        // clear their flags, or the guarded loads never restart.
+        self.search_loading = false;
+        self.favorites_loading = false;
+        self.new_releases_loading = false;
+        self.radios_loading = false;
+        self.moods_loading = false;
+        self.genres_loading = false;
+        self.offline_loading = false;
+        self.album_detail_loading = false;
+        self.artist_detail_loading = false;
+        self.playlist_detail_loading = false;
+        self.genre_detail_loading = false;
     }
 
     // --- Async actions ---
@@ -1547,7 +1574,11 @@ impl Daemon {
                     } else {
                         Vec::new()
                     };
-                    let _ = tx.send(AsyncResult::LoginSuccess(session, profiles));
+                    let _ = tx.send(AsyncResult::LoginSuccess {
+                        session,
+                        profiles,
+                        family_enabled: client.family_enabled(),
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncResult::LoginError(e.to_string()));
@@ -3124,10 +3155,15 @@ impl Daemon {
     fn process_async_results(&mut self) {
         while let Ok(result) = self.async_rx.try_recv() {
             match result {
-                AsyncResult::LoginSuccess(session, profiles) => {
+                AsyncResult::LoginSuccess {
+                    session,
+                    profiles,
+                    family_enabled,
+                } => {
                     self.is_offline = false;
                     self.login_loading = false;
                     self.login_error = None;
+                    self.family_enabled = family_enabled;
                     if self.config.family_profile_id.is_none() && profiles.len() > 1 {
                         self.family_profiles = profiles;
                         self.screen = Screen::Login;

@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Deezer Family: choose a profile after login, remembered across launches
+- Deezer Family: choose a profile after login, remembered across launches; switch it from Settings (`ctrl+o`) → Change profile
 - Explore > Discovery: Deezer's new album releases, newest first (`x` for the album menu)
 - Category pages: New releases tab
 - `m Mix` in the player bar (or `m`, also in album / playlist / queue views): mix inspired by the focused track, or the playing one

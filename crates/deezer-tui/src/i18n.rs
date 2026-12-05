@@ -203,6 +203,8 @@ pub struct Strings {
     pub settings_language: &'static str,
     pub settings_vim_keys: &'static str,
     pub settings_logout: &'static str,
+    pub settings_family_account: &'static str,
+    pub settings_change_profile: &'static str,
     pub settings_background: &'static str,
     pub settings_quit: &'static str,
 
@@ -852,6 +854,8 @@ static EN: Strings = Strings {
     settings_language: "Language",
     settings_vim_keys: "Vim navigation (HJKL)",
     settings_logout: "Logout",
+    settings_family_account: "Family account",
+    settings_change_profile: "Change profile",
     settings_background: "Send to background",
     settings_quit: "Quit",
 
@@ -1211,6 +1215,8 @@ static FR: Strings = Strings {
     settings_language: "Langue",
     settings_vim_keys: "Navigation Vim (HJKL)",
     settings_logout: "Déconnexion",
+    settings_family_account: "Compte Family",
+    settings_change_profile: "Changer de profil",
     settings_background: "Mettre en arrière-plan",
     settings_quit: "Quitter",
 
@@ -1569,6 +1575,8 @@ static ES: Strings = Strings {
     settings_language: "Idioma",
     settings_vim_keys: "Navegación Vim (HJKL)",
     settings_logout: "Cerrar sesión",
+    settings_family_account: "Cuenta Family",
+    settings_change_profile: "Cambiar de perfil",
     settings_background: "Enviar al fondo",
     settings_quit: "Salir",
 
@@ -1927,6 +1935,8 @@ static PT: Strings = Strings {
     settings_language: "Idioma",
     settings_vim_keys: "Navegação Vim (HJKL)",
     settings_logout: "Sair",
+    settings_family_account: "Conta Family",
+    settings_change_profile: "Trocar de perfil",
     settings_background: "Enviar para segundo plano",
     settings_quit: "Sair do aplicativo",
 
@@ -2285,6 +2295,8 @@ static DE: Strings = Strings {
     settings_language: "Sprache",
     settings_vim_keys: "Vim-Navigation (HJKL)",
     settings_logout: "Abmelden",
+    settings_family_account: "Family-Konto",
+    settings_change_profile: "Profil wechseln",
     settings_background: "In den Hintergrund senden",
     settings_quit: "Beenden",
 

@@ -74,7 +74,8 @@ profiles are available, choose one with ↑/↓ and press Enter. The choice is
 remembered for the next launch; favorites, playback, and Flow use that profile.
 Members with their own login credentials must log in separately.
 
-To change profiles, log out from Settings (`ctrl+o`) and log in again. If a remembered
+To change profiles, open Settings (`ctrl+o`) → Change profile, under Family
+account. If a remembered
 profile is no longer available, press `p` on the login error screen to choose
 another profile with the same ARL.
 

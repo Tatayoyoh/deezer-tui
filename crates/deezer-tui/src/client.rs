@@ -54,6 +54,12 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Upper bound on the steps taken to walk a modal's cursor to a clicked option.
 const MAX_MODAL_OPTIONS: usize = 64;
 
+/// Settings rows: entries 0..=SETTINGS_QUIT, then, for a Deezer Family
+/// administrator, a blank line, the "Family account" label and "Change
+/// profile". The two rows in between are not selectable.
+pub const SETTINGS_QUIT: usize = 8;
+pub const SETTINGS_CHANGE_PROFILE: usize = 11;
+
 /// Input mode for the client (typing in search/login vs normal navigation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
@@ -884,6 +890,7 @@ pub struct ViewState {
     pub family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
     pub family_profile_selected: usize,
     pub family_profile_retry: bool,
+    pub family_enabled: bool,
     pub user_name: Option<String>,
     pub is_offline: bool,
 
@@ -1080,6 +1087,7 @@ impl ViewState {
             family_profiles: snap.family_profiles.clone(),
             family_profile_selected: 0,
             family_profile_retry: snap.family_profile_retry,
+            family_enabled: snap.family_enabled,
             user_name: snap.user_name.clone(),
             is_offline: snap.is_offline,
             vim_keys: Config::load().vim_keys,
@@ -1513,6 +1521,7 @@ impl ViewState {
             .family_profile_selected
             .min(self.family_profiles.len().saturating_sub(1));
         self.family_profile_retry = snap.family_profile_retry;
+        self.family_enabled = snap.family_enabled;
         self.user_name = snap.user_name;
         self.is_offline = snap.is_offline;
 
@@ -3097,16 +3106,25 @@ impl Client {
                 KeyAction::Continue
             }
             Overlay::Settings { selected } => {
-                const SETTINGS_COUNT: usize = 9;
+                let family_enabled = self.view.family_enabled;
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.view.pop_overlay();
                     }
                     code if ViewState::nav_up(code, vim_keys) => {
-                        *selected = selected.saturating_sub(1);
+                        // Skip the blank line and the "Family account" label.
+                        *selected = if *selected == SETTINGS_CHANGE_PROFILE {
+                            SETTINGS_QUIT
+                        } else {
+                            selected.saturating_sub(1)
+                        };
                     }
                     code if ViewState::nav_down(code, vim_keys) => {
-                        *selected = (*selected + 1).min(SETTINGS_COUNT - 1);
+                        *selected = if *selected >= SETTINGS_QUIT && family_enabled {
+                            SETTINGS_CHANGE_PROFILE
+                        } else {
+                            (*selected + 1).min(SETTINGS_QUIT)
+                        };
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *selected == 5 => {
                         self.view.vim_keys = !self.view.vim_keys;
@@ -3168,9 +3186,12 @@ impl Client {
                                 // Send to background
                                 return KeyAction::Detach;
                             }
-                            8 => {
-                                // Quit
+                            SETTINGS_QUIT => {
                                 return KeyAction::Quit;
+                            }
+                            SETTINGS_CHANGE_PROFILE if family_enabled => {
+                                self.view.pop_overlay();
+                                return KeyAction::SendCommand(Command::SwitchFamilyProfile);
                             }
                             _ => {}
                         }
@@ -5378,6 +5399,11 @@ impl Client {
             if popup.sub_menu.is_none() && popup.items.get(index).is_some_and(|i| i.is_header) {
                 return KeyAction::Continue;
             }
+        } else if matches!(self.view.overlay, Some(Overlay::Settings { .. }))
+            && (SETTINGS_QUIT + 1..SETTINGS_CHANGE_PROFILE).contains(&index)
+        {
+            // Blank line and "Family account" label in Settings.
+            return KeyAction::Continue;
         }
         self.walk_modal_cursor(index);
         self.handle_key(KeyEvent::from(KeyCode::Enter))
@@ -6064,6 +6090,71 @@ mod tests {
         client.view.overlay = Some(Overlay::WaitingList { selected: 1 });
         client.view.queue = vec![test_track("9"), test_track("5")];
         assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("5"));
+    }
+
+    fn drawn_text(client: &mut Client) -> String {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|frame| ui::draw(frame, &mut client.view))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn change_profile_is_a_separate_settings_section_for_family_admins() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        let down = || KeyEvent::from(KeyCode::Down);
+        let settings = |c: &Client| match c.view.overlay {
+            Some(Overlay::Settings { selected }) => Some(selected),
+            _ => None,
+        };
+
+        // Regular account: no section, Quit is the last entry.
+        client.view.overlay = Some(Overlay::Settings {
+            selected: SETTINGS_QUIT,
+        });
+        assert!(!drawn_text(&mut client).contains(t().settings_family_account));
+        client.handle_key(down());
+        assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+
+        // Family administrator: the cursor jumps over the blank line and label.
+        client.view.family_enabled = true;
+        let text = drawn_text(&mut client);
+        assert!(text.contains(t().settings_family_account));
+        assert!(text.contains(t().settings_change_profile));
+        client.handle_key(down());
+        assert_eq!(settings(&client), Some(SETTINGS_CHANGE_PROFILE));
+        client.handle_key(down());
+        assert_eq!(settings(&client), Some(SETTINGS_CHANGE_PROFILE));
+        client.handle_key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+
+        // Clicking the blank line or the label does nothing.
+        let top = client.view.click.borrow().rows.unwrap().area;
+        for row in [SETTINGS_QUIT + 1, SETTINGS_QUIT + 2] {
+            assert!(matches!(
+                client.handle_left_click(top.x + 4, top.y + row as u16),
+                KeyAction::Continue
+            ));
+            assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+        }
+        // Clicking the entry switches profile and closes Settings.
+        assert!(matches!(
+            client.handle_left_click(top.x + 4, top.y + SETTINGS_CHANGE_PROFILE as u16),
+            KeyAction::SendCommand(Command::SwitchFamilyProfile)
+        ));
+        assert_eq!(settings(&client), None);
     }
 
     #[tokio::test]

@@ -4,7 +4,10 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table,
 };
 
-use crate::client::{fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SubMenu, ViewState};
+use crate::client::{
+    fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SubMenu, ViewState,
+    SETTINGS_CHANGE_PROFILE, SETTINGS_QUIT,
+};
 use crate::i18n::t;
 use crate::release_notes::NoteLine;
 use crate::theme::{Theme, ThemeId};
@@ -1048,8 +1051,18 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
         (s.settings_quit, "Ctrl+Q"),
     ];
 
+    debug_assert_eq!(entries.len(), SETTINGS_QUIT + 1);
+    // Family administrators get a separate section: blank line, dim label,
+    // then "Change profile" (row SETTINGS_CHANGE_PROFILE).
+    let family_rows = if view.family_enabled {
+        SETTINGS_CHANGE_PROFILE - SETTINGS_QUIT
+    } else {
+        0
+    };
+    let row_count = entries.len() + family_rows;
+
     let area = frame.area();
-    let height = entries.len() as u16 + 4;
+    let height = row_count as u16 + 4;
     let popup_area = centered_rect(42, height, area);
 
     frame.render_widget(Clear, popup_area);
@@ -1065,9 +1078,9 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     frame.render_widget(block, popup_area);
 
     view.record_modal(popup_area);
-    view.record_rows(inner, 0, 0, entries.len(), RowsKind::Modal);
+    view.record_rows(inner, 0, 0, row_count, RowsKind::Modal);
 
-    let items: Vec<ListItem> = entries
+    let mut items: Vec<ListItem> = entries
         .iter()
         .enumerate()
         .map(|(i, (label, shortcut))| {
@@ -1110,6 +1123,23 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
             }
         })
         .collect();
+
+    if view.family_enabled {
+        let (prefix, style) = if selected == SETTINGS_CHANGE_PROFILE {
+            (" > ", Theme::highlight())
+        } else {
+            ("   ", Theme::text())
+        };
+        items.push(ListItem::new(""));
+        items.push(ListItem::new(Span::styled(
+            format!(" {}", s.settings_family_account),
+            Theme::dim(),
+        )));
+        items.push(ListItem::new(Span::styled(
+            format!("{prefix}{}", s.settings_change_profile),
+            style,
+        )));
+    }
 
     let list = List::new(items);
     frame.render_widget(list, inner);
