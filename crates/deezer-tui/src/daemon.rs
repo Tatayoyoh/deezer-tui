@@ -1561,9 +1561,17 @@ impl Daemon {
         let profile_id = self.config.family_profile_id;
         tokio::spawn(async move {
             let mut client = client.lock().await;
+            #[cfg(debug_assertions)]
+            if let Some(err) = dev_fake_family::profile_error(dev_fake_family::size(), profile_id) {
+                let _ = tx.send(AsyncResult::LoginError(err));
+                return;
+            }
             match client.login_arl_with_profile(&arl, profile_id).await {
                 Ok(session) => {
-                    let profiles = if profile_id.is_none() {
+                    #[allow(unused_mut)]
+                    let mut family_enabled = client.family_enabled();
+                    #[allow(unused_mut)]
+                    let mut profiles = if profile_id.is_none() {
                         match client.family_profiles().await {
                             Ok(profiles) => profiles,
                             Err(e) => {
@@ -1574,10 +1582,17 @@ impl Daemon {
                     } else {
                         Vec::new()
                     };
+                    #[cfg(debug_assertions)]
+                    if let Some(size) = dev_fake_family::size() {
+                        family_enabled = true;
+                        if profile_id.is_none() {
+                            profiles = dev_fake_family::profiles(size, &session);
+                        }
+                    }
                     let _ = tx.send(AsyncResult::LoginSuccess {
                         session,
                         profiles,
-                        family_enabled: client.family_enabled(),
+                        family_enabled,
                     });
                 }
                 Err(e) => {
@@ -4638,6 +4653,79 @@ async fn fetch_stream(
                 "fetch_task: stream+decrypt FAILED"
             );
             Err(e.to_string())
+        }
+    }
+}
+
+/// Development aid, debug builds only: `DEEZER_TUI_FAKE_FAMILY=N` makes any
+/// account act as a Deezer Family administrator with N selectable profiles,
+/// its own plus N-1 fake ones, to exercise the profile picker and Settings →
+/// Change profile without an administrator account. Choosing a fake profile
+/// fails like a refused profile switch, without contacting Deezer.
+#[cfg(debug_assertions)]
+mod dev_fake_family {
+    use deezer_core::api::auth::Session;
+    use deezer_core::api::models::FamilyProfile;
+
+    pub fn size() -> Option<u64> {
+        std::env::var("DEEZER_TUI_FAKE_FAMILY")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&n| n >= 1)
+    }
+
+    /// The account's own profile first, then fake ones with ids 1..N, far
+    /// below real Deezer user ids.
+    pub fn profiles(size: u64, session: &Session) -> Vec<FamilyProfile> {
+        std::iter::once(FamilyProfile {
+            user_id: session.user_id,
+            name: session.user_name.clone(),
+        })
+        .chain((1..size).map(|id| FamilyProfile {
+            user_id: id,
+            name: format!("Test profile {id}"),
+        }))
+        .collect()
+    }
+
+    pub fn profile_error(size: Option<u64>, profile_id: Option<u64>) -> Option<String> {
+        let size = size?;
+        profile_id
+            .filter(|&id| id < size)
+            .map(|_| "Deezer did not select the requested Family profile (simulated)".to_owned())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn session() -> Session {
+            Session {
+                api_token: String::new(),
+                license_token: String::new(),
+                user_id: 4_200_000_000,
+                user_name: "Me".into(),
+            }
+        }
+
+        #[test]
+        fn lists_the_own_profile_then_fake_ones() {
+            let names: Vec<_> = profiles(3, &session())
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+            assert_eq!(names, ["Me", "Test profile 1", "Test profile 2"]);
+            assert_eq!(profiles(1, &session()).len(), 1);
+        }
+
+        #[test]
+        fn only_fake_profiles_fail_to_log_in() {
+            assert!(profile_error(Some(3), Some(2)).is_some());
+            assert!(profile_error(Some(3), Some(4_200_000_000)).is_none());
+            assert!(profile_error(Some(3), None).is_none());
+            assert!(profile_error(None, Some(2)).is_none());
         }
     }
 }
