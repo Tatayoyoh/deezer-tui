@@ -5,14 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Category pages have a New releases tab listing the albums from the genre's Deezer channel.
-- Discovery under Explore shows new album releases from Deezer and opens their track lists.
-- Deezer Family profile selection after login, with the chosen profile remembered across launches
+- Deezer Family: choose a profile after login, remembered across launches
+- Explore > Discovery: Deezer's new album releases, newest first
+- Category pages: New releases tab
+- `m Mix` button in the player bar (or `m`) starts a mix inspired by the playing track
 
 ### Fixed
-- Family libraries and Flow now use the selected profile for gateway and GraphQL authentication
-- Discard favorites cached for another profile when switching accounts
-- Keep credential configuration private across atomic saves and stop dumping JWT responses to disk
+- Switching Deezer Family profile no longer shows the previous profile's favorites
+- Config file holding your login is now readable only by you
 
 ## [1.21.1] - 2026-11-14
 
