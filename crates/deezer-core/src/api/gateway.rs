@@ -1897,7 +1897,7 @@ mod tests {
 
     /// Live tests read the ARL from the environment so no token is committed.
     fn arl() -> String {
-        std::env::var("DEEZER_ARL").expect("set DEEZER_ARL to run live tests")
+        std::env::var("DEEZER_TEST_ARL").expect("set DEEZER_TEST_ARL to run live tests")
     }
 
     #[test]

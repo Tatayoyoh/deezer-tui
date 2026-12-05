@@ -80,13 +80,6 @@ account; `Esc` keeps the current profile. If a remembered profile is no longer
 available, press `p` on the login error screen to choose another profile with
 the same ARL.
 
-For live API validation, provide `DEEZER_TEST_ARL` and `DEEZER_TEST_PROFILE_ID`
-through the environment, then run:
-
-```bash
-cargo test -p deezer-core family_profile_authenticates_both_apis_and_jwt_refresh -- --ignored
-```
-
 ## In action
 
 Simple search
@@ -110,22 +103,7 @@ Build
 cargo build --release
 ```
 
-### Test Deezer Family profiles without an administrator account
-
-Debug builds read `DEEZER_TUI_FAKE_FAMILY=N`: any account then acts as a Family
-administrator with `N` profiles, your own plus `N-1` fake ones. Choosing a fake
-profile fails like a refused profile switch, without contacting Deezer. Release
-builds ignore the variable.
-
-```bash
-deezer-tui -q   # the daemon reads the variable when it starts
-cargo build && DEEZER_TUI_FAKE_FAMILY=2 ./target/debug/deezer-tui
-```
-
-`DEEZER_TUI_FAKE_FAMILY=1` gives an administrator with no other profile, so
-Settings has no Change profile.
-Choosing your own profile stores it as `family_profile_id` in `config.json`:
-set it back to `null` once done.
+Tests, development builds and live checks: [docs/TESTING.md](docs/TESTING.md).
 
 ## Made with our brave Claude Code
 

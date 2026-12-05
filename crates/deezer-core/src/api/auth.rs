@@ -223,7 +223,7 @@ mod tests {
 
     /// Live tests need a real ARL token, provided through the environment.
     /// NEVER hardcode a real ARL: it is a full-session credential.
-    /// Run with: DEEZER_TEST_ARL=<your-arl> cargo test -- --ignored
+    /// How to provide it and run them: docs/TESTING.md.
     fn test_arl() -> String {
         std::env::var("DEEZER_TEST_ARL").expect("set DEEZER_TEST_ARL env var to run live API tests")
     }

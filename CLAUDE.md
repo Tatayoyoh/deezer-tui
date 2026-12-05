@@ -80,7 +80,7 @@ rodio → cpal → OS audio. Linux: ALSA (`libasound2`). macOS: CoreAudio. Windo
   - Search: All, Tracks, Artists, Albums, Playlists, Podcasts, Episodes, Profiles
   - Favorites: Recently Played, Tracks, Artists, Albums, Playlists, Following
   - Explore: Moods, Categories, Radios, Discovery (new releases scraped from public `deezer.com/en/channels/*` pages, `api/releases.rs`, genre id → slug in `GENRE_CHANNELS`; feed reused 4 h, re-selecting Discovery reloads it)
-- Login screen when no credentials: pixel-art logo, ARL or email/password, `w` = web login. Deezer Family admin ARL → profile picker; choice in `config.family_profile_id`, profile JWT via `auth.deezer.com/login/arl` with `account_id`. Profile list fetched at login, before the profile switch; Settings → Change profile (`SwitchFamilyProfile`) only with ≥2 selectable profiles (`family_switchable`), re-logs without profile; picker `Esc` → back to `family_profile_previous`, else Logout. Test without admin account: debug build + `DEEZER_TUI_FAKE_FAMILY=N` → any account = admin with N profiles (own + N-1 fake, fake ones fail to log in, no Deezer call).
+- Login screen when no credentials: pixel-art logo, ARL or email/password, `w` = web login. Deezer Family admin ARL → profile picker; choice in `config.family_profile_id`, profile JWT via `auth.deezer.com/login/arl` with `account_id`. Profile list fetched at login, before the profile switch; Settings → Change profile (`SwitchFamilyProfile`) only with ≥2 selectable profiles (`family_switchable`), re-logs without profile; picker `Esc` → back to `family_profile_previous`, else Logout. Test without admin account: debug build + `DEEZER_TUI_FAKE_FAMILY=N` (`docs/TESTING.md`).
 - Overlays: context menu, queue, album / artist / playlist / genre detail, help, settings (themes), equalizer, info.
 - Info modal opens by itself on first launch of new version, with release notes since last version used (`release_notes.rs`: CHANGELOG embedded via `include_str!`, last version in `<config_dir>/last_version`).
 - Shortcuts: user list in README `## Useful shortcuts` + help overlay `ui/popup.rs::draw_help_overlay`. Key handling in `client.rs` `handle_*_key` fns (`handle_main_key`, `handle_overlay_key`, one per detail view) — check there for conflicts before adding a key.
@@ -97,7 +97,7 @@ rodio → cpal → OS audio. Linux: ALSA (`libasound2`). macOS: CoreAudio. Windo
 - Rust edition 2021, MSRV 1.90+
 - Errors: `thiserror` in lib, `anyhow` in binary
 - Logs: `tracing` — daemon `/tmp/deezer-daemon.log`, client `/tmp/deezer-tui.log` (`RUST_LOG=debug`)
-- Tests: unit tests in-module (`mod tests`)
+- Tests: unit tests in-module (`mod tests`). Dev builds, Family simulation, live tests: `docs/TESTING.md`
 - CI: **CircleCI** — Linux x86_64, Linux aarch64, macOS universal (no Windows build)
 - Lint: `clippy` pedantic. Format: `rustfmt` default, `.githooks/pre-commit` auto-formats staged `.rs`
 - Config: JSON in XDG config dir (`~/.config/deezer-tui/config.json` on Linux)
