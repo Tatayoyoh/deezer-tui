@@ -76,6 +76,8 @@ pub struct Strings {
     pub login_arl_hint: &'static str,
     pub family_profile_title: &'static str,
     pub family_profile_hint: &'static str,
+    pub family_profile_esc_back: &'static str,
+    pub family_profile_esc_logout: &'static str,
 
     // --- Search ---
     pub search_title_typing: &'static str,
@@ -351,6 +353,7 @@ pub struct Strings {
     pub status_player_not_ready: &'static str,
     pub status_connected_as: &'static str,
     pub status_ready: &'static str,
+    pub status_profile_loaded: &'static str,
     pub status_audio_init_error: &'static str,
     pub status_key_error: &'static str,
     pub status_results: &'static str,
@@ -660,6 +663,11 @@ impl Strings {
         format!("{} {}%", self.status_downloading_track, percent)
     }
 
+    /// Format "Profile loaded: {name}"
+    pub fn fmt_profile_loaded(&self, name: &str) -> String {
+        format!("{} {}", self.status_profile_loaded, name)
+    }
+
     /// Format "{N} loaded"
     pub fn fmt_loaded(&self, count: usize) -> String {
         format!("{} {}", count, self.status_loaded)
@@ -736,7 +744,9 @@ static EN: Strings = Strings {
     login_arl_placeholder: "Paste your ARL token from browser cookies...",
     login_arl_hint: "Enter: connect | Esc: back",
     family_profile_title: "Choose a profile",
-    family_profile_hint: "↑/↓: choose · Enter: connect · Esc: cancel",
+    family_profile_hint: "↑/↓: choose · Enter: connect",
+    family_profile_esc_back: "Esc: back",
+    family_profile_esc_logout: "Esc: log out",
 
     search_title_typing: " Search - [Enter] to submit, [Esc] to cancel ",
     search_title_normal: " Search - [Ctrl+F] or [/] to type ",
@@ -988,6 +998,7 @@ static EN: Strings = Strings {
     status_player_not_ready: "Player not ready yet",
     status_connected_as: "Connected as",
     status_ready: "Ready to play",
+    status_profile_loaded: "Profile loaded:",
     status_audio_init_error: "Audio init error",
     status_key_error: "Key error",
     status_results: "results",
@@ -1097,7 +1108,9 @@ static FR: Strings = Strings {
     login_arl_placeholder: "Collez votre jeton ARL depuis les cookies du navigateur...",
     login_arl_hint: "Entrée : connecter | Esc : retour",
     family_profile_title: "Choisir un profil",
-    family_profile_hint: "↑/↓ : choisir · Entrée : connecter · Échap : annuler",
+    family_profile_hint: "↑/↓ : choisir · Entrée : connecter",
+    family_profile_esc_back: "Échap : retour",
+    family_profile_esc_logout: "Échap : déconnexion",
 
     search_title_typing: " Recherche - [Entrée] pour valider, [Esc] pour annuler ",
     search_title_normal: " Recherche - [Ctrl+F] ou [/] pour écrire ",
@@ -1348,6 +1361,7 @@ static FR: Strings = Strings {
     status_player_not_ready: "Lecteur pas encore prêt",
     status_connected_as: "Connecté en tant que",
     status_ready: "Prêt à lire",
+    status_profile_loaded: "Profil chargé :",
     status_audio_init_error: "Erreur d'initialisation audio",
     status_key_error: "Erreur de clé",
     status_results: "résultats",
@@ -1457,7 +1471,9 @@ static ES: Strings = Strings {
     login_arl_placeholder: "Pega tu token ARL de las cookies del navegador...",
     login_arl_hint: "Enter: conectar | Esc: volver",
     family_profile_title: "Elegir un perfil",
-    family_profile_hint: "↑/↓: elegir · Intro: conectar · Esc: cancelar",
+    family_profile_hint: "↑/↓: elegir · Intro: conectar",
+    family_profile_esc_back: "Esc: volver",
+    family_profile_esc_logout: "Esc: cerrar sesión",
 
     search_title_typing: " Buscar - [Enter] para enviar, [Esc] para cancelar ",
     search_title_normal: " Buscar - [Ctrl+F] o [/] para escribir ",
@@ -1708,6 +1724,7 @@ static ES: Strings = Strings {
     status_player_not_ready: "Reproductor aún no listo",
     status_connected_as: "Conectado como",
     status_ready: "Listo para reproducir",
+    status_profile_loaded: "Perfil cargado:",
     status_audio_init_error: "Error de inicio de audio",
     status_key_error: "Error de clave",
     status_results: "resultados",
@@ -1817,7 +1834,9 @@ static PT: Strings = Strings {
     login_arl_placeholder: "Cole seu token ARL dos cookies do navegador...",
     login_arl_hint: "Enter: conectar | Esc: voltar",
     family_profile_title: "Escolher um perfil",
-    family_profile_hint: "↑/↓: escolher · Enter: conectar · Esc: cancelar",
+    family_profile_hint: "↑/↓: escolher · Enter: conectar",
+    family_profile_esc_back: "Esc: voltar",
+    family_profile_esc_logout: "Esc: sair",
 
     search_title_typing: " Buscar - [Enter] para enviar, [Esc] para cancelar ",
     search_title_normal: " Buscar - [Ctrl+F] ou [/] para digitar ",
@@ -2068,6 +2087,7 @@ static PT: Strings = Strings {
     status_player_not_ready: "Player ainda não pronto",
     status_connected_as: "Conectado como",
     status_ready: "Pronto para reproduzir",
+    status_profile_loaded: "Perfil carregado:",
     status_audio_init_error: "Erro de inicialização de áudio",
     status_key_error: "Erro de chave",
     status_results: "resultados",
@@ -2177,7 +2197,9 @@ static DE: Strings = Strings {
     login_arl_placeholder: "ARL-Token aus den Browser-Cookies einfügen...",
     login_arl_hint: "Enter: Verbinden | Esc: Zurück",
     family_profile_title: "Profil auswählen",
-    family_profile_hint: "↑/↓: wählen · Enter: verbinden · Esc: abbrechen",
+    family_profile_hint: "↑/↓: wählen · Enter: verbinden",
+    family_profile_esc_back: "Esc: zurück",
+    family_profile_esc_logout: "Esc: abmelden",
 
     search_title_typing: " Suche - [Enter] zum Senden, [Esc] zum Abbrechen ",
     search_title_normal: " Suche - [Ctrl+F] oder [/] zum Tippen ",
@@ -2428,6 +2450,7 @@ static DE: Strings = Strings {
     status_player_not_ready: "Player noch nicht bereit",
     status_connected_as: "Verbunden als",
     status_ready: "Bereit zur Wiedergabe",
+    status_profile_loaded: "Profil geladen:",
     status_audio_init_error: "Audio-Initialisierungsfehler",
     status_key_error: "Schlüsselfehler",
     status_results: "Ergebnisse",

@@ -2046,12 +2046,7 @@ mod family_jwt_tests {
             .unwrap();
         let mut client = super::DeezerClient::new().unwrap();
         client.login_arl(&arl).await.unwrap();
-        assert!(client
-            .family_profiles()
-            .await
-            .unwrap()
-            .iter()
-            .any(|p| p.user_id == id));
+        assert!(client.family_profiles().iter().any(|p| p.user_id == id));
         let session = client.login_arl_with_profile(&arl, Some(id)).await.unwrap();
         assert_eq!(session.user_id, id);
         client.get_listening_history().await.unwrap();

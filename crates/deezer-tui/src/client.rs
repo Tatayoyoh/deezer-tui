@@ -54,9 +54,9 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Upper bound on the steps taken to walk a modal's cursor to a clicked option.
 const MAX_MODAL_OPTIONS: usize = 64;
 
-/// Settings rows: entries 0..=SETTINGS_QUIT, then, for a Deezer Family
-/// administrator, a blank line, the "Family account" label and "Change
-/// profile". The two rows in between are not selectable.
+/// Settings rows: entries 0..=SETTINGS_QUIT, then, when the ARL can switch
+/// between Deezer Family profiles, a blank line, the "Family account" label
+/// and "Change profile". The two rows in between are not selectable.
 pub const SETTINGS_QUIT: usize = 8;
 pub const SETTINGS_CHANGE_PROFILE: usize = 11;
 
@@ -890,7 +890,10 @@ pub struct ViewState {
     pub family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
     pub family_profile_selected: usize,
     pub family_profile_retry: bool,
-    pub family_enabled: bool,
+    pub family_switchable: bool,
+    /// Profile in use before Settings → Change profile (see
+    /// [`ViewState::family_profile_back`]).
+    pub family_profile_previous: Option<u64>,
     pub user_name: Option<String>,
     pub is_offline: bool,
 
@@ -933,6 +936,9 @@ pub struct ViewState {
 
     /// Button area set by the UI draw pass, used for mouse hit-testing.
     pub login_button_area: Cell<Option<Rect>>,
+    /// Rows of the Family profile picker drawn last frame, with the list's
+    /// scroll offset, used for mouse hit-testing.
+    pub login_profile_rows: Cell<Option<(Rect, usize)>>,
     /// Clickable regions of the last drawn frame.
     pub click: RefCell<ClickAreas>,
     /// Scroll offset each list was drawn with last frame, so the next draw can
@@ -942,6 +948,9 @@ pub struct ViewState {
 
 /// How long a status notification stays visible before hiding itself.
 pub const STATUS_MSG_TTL: Duration = Duration::from_secs(7);
+
+/// How long the "Profile loaded" toast stays after a Family profile login.
+const PROFILE_LOADED_TOAST: Duration = Duration::from_secs(4);
 
 /// A temporary notification message that auto-dismisses.
 #[derive(Debug, Clone)]
@@ -1085,9 +1094,13 @@ impl ViewState {
             login_error: snap.login_error.clone(),
             login_loading: snap.login_loading,
             family_profiles: snap.family_profiles.clone(),
-            family_profile_selected: 0,
+            family_profile_selected: family_profile_index(
+                &snap.family_profiles,
+                snap.family_profile_previous,
+            ),
             family_profile_retry: snap.family_profile_retry,
-            family_enabled: snap.family_enabled,
+            family_switchable: snap.family_switchable,
+            family_profile_previous: snap.family_profile_previous,
             user_name: snap.user_name.clone(),
             is_offline: snap.is_offline,
             vim_keys: Config::load().vim_keys,
@@ -1118,6 +1131,7 @@ impl ViewState {
             cover_image_url: String::new(),
             cover_image_area: None,
             login_button_area: Cell::new(None),
+            login_profile_rows: Cell::new(None),
             click: RefCell::default(),
             scroll: RefCell::default(),
         }
@@ -1157,6 +1171,14 @@ impl ViewState {
 
     pub fn nav_right(code: KeyCode, vim_keys: bool) -> bool {
         code == KeyCode::Right || (vim_keys && code == KeyCode::Char('l'))
+    }
+
+    /// The profile `Esc` in the Family picker goes back to: the one in use
+    /// before Settings → Change profile, if the picker still lists it. `None`
+    /// means `Esc` logs out.
+    pub fn family_profile_back(&self) -> Option<u64> {
+        self.family_profile_previous
+            .filter(|id| self.family_profiles.iter().any(|p| p.user_id == *id))
     }
 
     /// Set the transient status notification and restart its display timer.
@@ -1379,6 +1401,7 @@ impl ViewState {
 
     fn update_from_snapshot(&mut self, snap: DaemonSnapshot) {
         let prev_screen = self.screen;
+        let was_logging_in = self.login_loading;
 
         self.screen = snap.screen;
         self.active_tab = snap.active_tab;
@@ -1516,12 +1539,18 @@ impl ViewState {
         }
         self.login_error = snap.login_error;
         self.login_loading = snap.login_loading;
+        // A picker that just opened starts on the profile in use before.
+        let picker_opened = self.family_profiles.is_empty() && !snap.family_profiles.is_empty();
         self.family_profiles = snap.family_profiles;
-        self.family_profile_selected = self
-            .family_profile_selected
-            .min(self.family_profiles.len().saturating_sub(1));
+        self.family_profile_previous = snap.family_profile_previous;
+        self.family_profile_selected = if picker_opened {
+            family_profile_index(&self.family_profiles, self.family_profile_previous)
+        } else {
+            self.family_profile_selected
+                .min(self.family_profiles.len().saturating_sub(1))
+        };
         self.family_profile_retry = snap.family_profile_retry;
-        self.family_enabled = snap.family_enabled;
+        self.family_switchable = snap.family_switchable;
         self.user_name = snap.user_name;
         self.is_offline = snap.is_offline;
 
@@ -1546,6 +1575,16 @@ impl ViewState {
         // After login transition (Login → Main), reset typing mode
         if prev_screen == Screen::Login && self.screen == Screen::Main {
             self.input_mode = InputMode::Normal;
+            // With several Family profiles, say which one a login just loaded
+            // (not when this client attaches to an already logged-in daemon).
+            if was_logging_in && self.family_switchable {
+                if let Some(name) = &self.user_name {
+                    self.toast = Some(Toast::new(
+                        t().fmt_profile_loaded(name),
+                        PROFILE_LOADED_TOAST,
+                    ));
+                }
+            }
         }
 
         // After logout transition (Main → Login), reset local state
@@ -3106,7 +3145,7 @@ impl Client {
                 KeyAction::Continue
             }
             Overlay::Settings { selected } => {
-                let family_enabled = self.view.family_enabled;
+                let family_switchable = self.view.family_switchable;
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.view.pop_overlay();
@@ -3120,7 +3159,7 @@ impl Client {
                         };
                     }
                     code if ViewState::nav_down(code, vim_keys) => {
-                        *selected = if *selected >= SETTINGS_QUIT && family_enabled {
+                        *selected = if *selected >= SETTINGS_QUIT && family_switchable {
                             SETTINGS_CHANGE_PROFILE
                         } else {
                             (*selected + 1).min(SETTINGS_QUIT)
@@ -3189,7 +3228,7 @@ impl Client {
                             SETTINGS_QUIT => {
                                 return KeyAction::Quit;
                             }
-                            SETTINGS_CHANGE_PROFILE if family_enabled => {
+                            SETTINGS_CHANGE_PROFILE if family_switchable => {
                                 self.view.pop_overlay();
                                 return KeyAction::SendCommand(Command::SwitchFamilyProfile);
                             }
@@ -5328,6 +5367,21 @@ impl Client {
     /// A second click on the same row within [`DOUBLE_CLICK`] acts as `Enter`.
     fn handle_left_click(&mut self, col: u16, row: u16) -> KeyAction {
         if self.view.screen == Screen::Login {
+            // Family profile picker: a click connects to the profile, like a
+            // menu option.
+            if let Some((rows, offset)) = self.view.login_profile_rows.get() {
+                if contains(rows, col, row) {
+                    let index = offset + usize::from(row - rows.y);
+                    if index < self.view.family_profiles.len() && !self.view.login_loading {
+                        self.view.family_profile_selected = index;
+                        return handle_family_profile_key(
+                            &mut self.view,
+                            KeyEvent::from(KeyCode::Enter),
+                        );
+                    }
+                }
+                return KeyAction::Continue;
+            }
             let on_button = self.view.login_button_area.get().is_some_and(|rect| {
                 col >= rect.x && col < rect.right() && row >= rect.y && row < rect.bottom()
             });
@@ -5956,10 +6010,30 @@ fn handle_family_profile_key(view: &mut ViewState, key: KeyEvent) -> KeyAction {
             view.login_loading = true;
             return KeyAction::SendCommand(Command::SelectFamilyProfile { profile_id });
         }
-        KeyCode::Esc => return KeyAction::SendCommand(Command::Logout),
+        // Back to the profile in use before Settings → Change profile, or
+        // log out when there is none (first login, failed remembered profile).
+        KeyCode::Esc => {
+            return match view.family_profile_back() {
+                Some(profile_id) => {
+                    view.login_loading = true;
+                    KeyAction::SendCommand(Command::SelectFamilyProfile { profile_id })
+                }
+                None => KeyAction::SendCommand(Command::Logout),
+            };
+        }
         _ => {}
     }
     KeyAction::Continue
+}
+
+/// Picker row of `profile_id` in `profiles`, or the first one.
+fn family_profile_index(
+    profiles: &[deezer_core::api::models::FamilyProfile],
+    profile_id: Option<u64>,
+) -> usize {
+    profile_id
+        .and_then(|id| profiles.iter().position(|p| p.user_id == id))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -6024,6 +6098,125 @@ mod tests {
             KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
         );
         assert_eq!(view.family_profile_selected, 0);
+    }
+
+    fn family_profile(id: u64) -> deezer_core::api::models::FamilyProfile {
+        deezer_core::api::models::FamilyProfile {
+            user_id: id,
+            name: format!("Profile {id}"),
+        }
+    }
+
+    #[test]
+    fn family_picker_esc_goes_back_to_the_previous_profile_or_logs_out() {
+        let snap = DaemonSnapshot {
+            family_profiles: vec![family_profile(10), family_profile(20)],
+            family_profile_previous: Some(20),
+            ..DaemonSnapshot::default()
+        };
+        let mut view = ViewState::from_snapshot(&snap);
+        let esc = KeyEvent::from(KeyCode::Esc);
+        assert!(matches!(
+            handle_family_profile_key(&mut view, esc),
+            KeyAction::SendCommand(Command::SelectFamilyProfile { profile_id: 20 })
+        ));
+        assert!(view.login_loading);
+
+        // A previous profile the picker no longer lists, or none at all.
+        view.login_loading = false;
+        for previous in [Some(30), None] {
+            view.family_profile_previous = previous;
+            assert!(matches!(
+                handle_family_profile_key(&mut view, esc),
+                KeyAction::SendCommand(Command::Logout)
+            ));
+        }
+    }
+
+    #[test]
+    fn family_picker_opens_on_the_previous_profile() {
+        let mut view = ViewState::from_snapshot(&DaemonSnapshot::default());
+        let picker = DaemonSnapshot {
+            family_profiles: vec![family_profile(10), family_profile(20), family_profile(30)],
+            family_profile_previous: Some(30),
+            ..DaemonSnapshot::default()
+        };
+        view.update_from_snapshot(picker.clone());
+        assert_eq!(view.family_profile_selected, 2);
+        // Later snapshots keep the cursor where the user moved it.
+        view.family_profile_selected = 0;
+        view.update_from_snapshot(picker);
+        assert_eq!(view.family_profile_selected, 0);
+        // Without a previous profile the picker opens on the first row.
+        let fresh = DaemonSnapshot {
+            family_profiles: vec![family_profile(10), family_profile(20)],
+            ..DaemonSnapshot::default()
+        };
+        assert_eq!(ViewState::from_snapshot(&fresh).family_profile_selected, 0);
+    }
+
+    #[test]
+    fn a_family_profile_login_toasts_the_loaded_profile() {
+        let logging_in = DaemonSnapshot {
+            login_loading: true,
+            ..DaemonSnapshot::default()
+        };
+        let loaded = |switchable: bool| DaemonSnapshot {
+            screen: Screen::Main,
+            family_switchable: switchable,
+            user_name: Some("Kid".into()),
+            ..DaemonSnapshot::default()
+        };
+        let toast = |view: &ViewState| view.toast.as_ref().map(|t| t.message.clone());
+
+        let mut view = ViewState::from_snapshot(&DaemonSnapshot::default());
+        view.update_from_snapshot(logging_in.clone());
+        view.update_from_snapshot(loaded(true));
+        assert_eq!(toast(&view), Some(t().fmt_profile_loaded("Kid")));
+
+        // A single profile: nothing to tell apart.
+        let mut view = ViewState::from_snapshot(&DaemonSnapshot::default());
+        view.update_from_snapshot(logging_in);
+        view.update_from_snapshot(loaded(false));
+        assert_eq!(toast(&view), None);
+
+        // Attaching to a daemon that is already logged in.
+        let mut view = ViewState::from_snapshot(&DaemonSnapshot::default());
+        view.update_from_snapshot(loaded(true));
+        assert_eq!(toast(&view), None);
+    }
+
+    #[tokio::test]
+    async fn family_picker_hint_names_what_esc_does_and_rows_are_clickable() {
+        let mut client = test_client(&DaemonSnapshot {
+            family_profiles: vec![family_profile(10), family_profile(20)],
+            family_profile_previous: Some(10),
+            ..DaemonSnapshot::default()
+        });
+        let s = t();
+        let text = drawn_text(&mut client);
+        assert!(text.contains(s.family_profile_esc_back));
+        assert!(!text.contains(s.family_profile_esc_logout));
+
+        // An error keeps the hint on the line below.
+        client.view.login_error = Some("Profile refused".into());
+        client.view.family_profile_previous = None;
+        let text = drawn_text(&mut client);
+        assert!(text.contains("Profile refused"));
+        assert!(text.contains(s.family_profile_esc_logout));
+
+        // A click on a row connects to that profile; below the list, nothing.
+        let (rows, _) = client.view.login_profile_rows.get().unwrap();
+        assert!(matches!(
+            client.handle_left_click(rows.x + 2, rows.y + 1),
+            KeyAction::SendCommand(Command::SelectFamilyProfile { profile_id: 20 })
+        ));
+        client.view.login_loading = false;
+        assert!(matches!(
+            client.handle_left_click(rows.x + 2, rows.y + 2),
+            KeyAction::Continue
+        ));
+        assert_eq!(client.view.family_profile_selected, 1);
     }
 
     /// A client wired to a dead socket, for driving key/click handling.
@@ -6129,7 +6322,7 @@ mod tests {
         assert_eq!(settings(&client), Some(SETTINGS_QUIT));
 
         // Family administrator: the cursor jumps over the blank line and label.
-        client.view.family_enabled = true;
+        client.view.family_switchable = true;
         let text = drawn_text(&mut client);
         assert!(text.contains(t().settings_family_account));
         assert!(text.contains(t().settings_change_profile));

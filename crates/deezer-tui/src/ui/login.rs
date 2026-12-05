@@ -43,6 +43,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState) {
         draw_profiles(frame, view, form_area);
         return;
     }
+    view.login_profile_rows.set(None);
     match view.login_mode {
         LoginMode::Button => draw_button_mode(frame, view, form_area),
         LoginMode::ArlInput => {
@@ -193,12 +194,12 @@ fn draw_profiles(frame: &mut Frame, view: &ViewState, area: Rect) {
         .iter()
         .map(|p| ListItem::new(p.name.as_str()))
         .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(s.family_profile_title);
+    let rows = block.inner(chunks[0]);
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(s.family_profile_title),
-        )
+        .block(block)
         .style(Theme::text())
         .highlight_style(
             Style::default()
@@ -208,10 +209,25 @@ fn draw_profiles(frame: &mut Frame, view: &ViewState, area: Rect) {
         .highlight_symbol("› ");
     let mut state = ListState::default().with_selected(Some(view.family_profile_selected));
     frame.render_stateful_widget(list, chunks[0], &mut state);
-    let hint = if view.login_loading {
-        s.login_connecting
+    view.login_profile_rows.set(Some((rows, state.offset())));
+
+    // Esc goes back to the profile in use before Settings → Change profile,
+    // or logs out when there is none.
+    let esc = if view.family_profile_back().is_some() {
+        s.family_profile_esc_back
     } else {
-        view.login_error.as_deref().unwrap_or(s.family_profile_hint)
+        s.family_profile_esc_logout
     };
-    frame.render_widget(Paragraph::new(hint).style(Theme::dim()), chunks[1]);
+    let hint = Line::styled(format!("{} · {esc}", s.family_profile_hint), Theme::dim());
+    let text = if view.login_loading {
+        Text::from(Line::styled(s.login_connecting, Theme::dim()))
+    } else if let Some(ref error) = view.login_error {
+        Text::from(vec![
+            Line::styled(error.as_str(), Style::default().fg(Color::Red)),
+            hint,
+        ])
+    } else {
+        Text::from(hint)
+    };
+    frame.render_widget(Paragraph::new(text), chunks[1]);
 }

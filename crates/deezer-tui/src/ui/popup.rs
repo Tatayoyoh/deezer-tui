@@ -1052,9 +1052,9 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     ];
 
     debug_assert_eq!(entries.len(), SETTINGS_QUIT + 1);
-    // Family administrators get a separate section: blank line, dim label,
-    // then "Change profile" (row SETTINGS_CHANGE_PROFILE).
-    let family_rows = if view.family_enabled {
+    // Several Family profiles to switch between: a separate section with a
+    // blank line, dim label, then "Change profile" (row SETTINGS_CHANGE_PROFILE).
+    let family_rows = if view.family_switchable {
         SETTINGS_CHANGE_PROFILE - SETTINGS_QUIT
     } else {
         0
@@ -1124,7 +1124,7 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
         })
         .collect();
 
-    if view.family_enabled {
+    if view.family_switchable {
         let (prefix, style) = if selected == SETTINGS_CHANGE_PROFILE {
             (" > ", Theme::highlight())
         } else {

@@ -45,7 +45,6 @@ enum AsyncResult {
     LoginSuccess {
         session: deezer_core::api::auth::Session,
         profiles: Vec<deezer_core::api::models::FamilyProfile>,
-        family_enabled: bool,
     },
     LoginError(String),
     MasterKeyReady([u8; 16]),
@@ -201,8 +200,11 @@ pub struct Daemon {
     login_error: Option<String>,
     login_loading: bool,
     family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
-    /// The ARL is a Deezer Family administrator's: profiles can be switched.
-    family_enabled: bool,
+    /// The ARL can switch between at least two Deezer Family profiles.
+    family_switchable: bool,
+    /// Profile in use before Settings → Change profile, which `Esc` in the
+    /// picker goes back to.
+    family_profile_previous: Option<u64>,
     user_name: Option<String>,
 
     // Search state
@@ -382,7 +384,8 @@ impl Daemon {
             login_error: None,
             login_loading: false,
             family_profiles: Vec::new(),
-            family_enabled: false,
+            family_switchable: false,
+            family_profile_previous: None,
             user_name: None,
 
             search_results: Vec::new(),
@@ -790,6 +793,7 @@ impl Daemon {
                 self.config.arl = Some(arl.clone());
                 self.config.family_profile_id = None;
                 self.family_profiles.clear();
+                self.family_profile_previous = None;
                 let _ = Config::update(|c| {
                     c.arl = Some(arl.clone());
                     c.family_profile_id = None;
@@ -801,6 +805,8 @@ impl Daemon {
                     if let Some(arl) = self.config.arl.clone() {
                         self.config.family_profile_id = None;
                         self.family_profiles.clear();
+                        // The remembered profile just failed: nothing to go back to.
+                        self.family_profile_previous = None;
                         self.start_login(arl);
                     }
                 }
@@ -1254,14 +1260,16 @@ impl Daemon {
                 });
             }
             Command::SwitchFamilyProfile => {
-                if self.screen == Screen::Main && self.family_enabled && !self.login_loading {
+                if self.screen == Screen::Main && self.family_switchable && !self.login_loading {
                     if self.is_offline {
                         self.status_msg = Some(t().no_internet.into());
                     } else if let Some(arl) = self.config.arl.clone() {
                         // Same clean slate as a logout, but the ARL stays: the
                         // login runs again without a profile, which shows the
                         // picker.
+                        let previous = self.config.family_profile_id;
                         self.reset_account_state();
+                        self.family_profile_previous = previous;
                         let _ = Config::update(|c| c.family_profile_id = None);
                         self.start_login(arl);
                     }
@@ -1491,7 +1499,8 @@ impl Daemon {
             family_profile_retry: self.login_error.is_some()
                 && self.config.arl.is_some()
                 && (self.config.family_profile_id.is_some() || !self.family_profiles.is_empty()),
-            family_enabled: self.family_enabled,
+            family_switchable: self.family_switchable,
+            family_profile_previous: self.family_profile_previous,
             user_name: self.user_name.clone(),
             is_offline: self.is_offline,
         }
@@ -1503,7 +1512,8 @@ impl Daemon {
     fn reset_account_state(&mut self) {
         self.config.family_profile_id = None;
         self.family_profiles.clear();
-        self.family_enabled = false;
+        self.family_switchable = false;
+        self.family_profile_previous = None;
         // In-flight reads/playback from the old account must never
         // populate the next profile's state or persistent cache.
         (self.async_tx, self.async_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1569,31 +1579,12 @@ impl Daemon {
             match client.login_arl_with_profile(&arl, profile_id).await {
                 Ok(session) => {
                     #[allow(unused_mut)]
-                    let mut family_enabled = client.family_enabled();
-                    #[allow(unused_mut)]
-                    let mut profiles = if profile_id.is_none() {
-                        match client.family_profiles().await {
-                            Ok(profiles) => profiles,
-                            Err(e) => {
-                                let _ = tx.send(AsyncResult::LoginError(e.to_string()));
-                                return;
-                            }
-                        }
-                    } else {
-                        Vec::new()
-                    };
+                    let mut profiles = client.family_profiles().to_vec();
                     #[cfg(debug_assertions)]
                     if let Some(size) = dev_fake_family::size() {
-                        family_enabled = true;
-                        if profile_id.is_none() {
-                            profiles = dev_fake_family::profiles(size, &session);
-                        }
+                        profiles = dev_fake_family::profiles(size, &session);
                     }
-                    let _ = tx.send(AsyncResult::LoginSuccess {
-                        session,
-                        profiles,
-                        family_enabled,
-                    });
+                    let _ = tx.send(AsyncResult::LoginSuccess { session, profiles });
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncResult::LoginError(e.to_string()));
@@ -3170,16 +3161,12 @@ impl Daemon {
     fn process_async_results(&mut self) {
         while let Ok(result) = self.async_rx.try_recv() {
             match result {
-                AsyncResult::LoginSuccess {
-                    session,
-                    profiles,
-                    family_enabled,
-                } => {
+                AsyncResult::LoginSuccess { session, profiles } => {
                     self.is_offline = false;
                     self.login_loading = false;
                     self.login_error = None;
-                    self.family_enabled = family_enabled;
-                    if self.config.family_profile_id.is_none() && profiles.len() > 1 {
+                    self.family_switchable = profiles.len() > 1;
+                    if self.config.family_profile_id.is_none() && self.family_switchable {
                         self.family_profiles = profiles;
                         self.screen = Screen::Login;
                         continue;
@@ -3191,6 +3178,7 @@ impl Daemon {
                         continue;
                     }
                     self.family_profiles.clear();
+                    self.family_profile_previous = None;
                     self.favorite_track_ids.clear();
                     self.favorite_artist_ids.clear();
                     self.favorite_album_ids.clear();

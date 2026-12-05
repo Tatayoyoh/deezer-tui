@@ -567,10 +567,14 @@ pub struct DaemonSnapshot {
     /// the administrator's ARL to pick another profile.
     #[serde(default)]
     pub family_profile_retry: bool,
-    /// Logged in with a Deezer Family administrator's ARL: Settings offers
-    /// "Change profile".
+    /// The ARL can switch between at least two Deezer Family profiles:
+    /// Settings offers "Change profile".
     #[serde(default)]
-    pub family_enabled: bool,
+    pub family_switchable: bool,
+    /// Profile in use before Settings → Change profile: `Esc` in the picker
+    /// goes back to it.
+    #[serde(default)]
+    pub family_profile_previous: Option<u64>,
     #[serde(default)]
     pub user_name: Option<String>,
     #[serde(default)]
@@ -651,7 +655,8 @@ impl Default for DaemonSnapshot {
             login_loading: false,
             family_profiles: Vec::new(),
             family_profile_retry: false,
-            family_enabled: false,
+            family_switchable: false,
+            family_profile_previous: None,
             user_name: None,
             is_offline: false,
         }

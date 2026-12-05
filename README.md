@@ -70,13 +70,15 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ## Deezer Family profiles
 
 Log in with the Family administrator's ARL or use browser login. When multiple
-profiles are available, choose one with ↑/↓ and press Enter. The choice is
-remembered for the next launch; favorites, playback, and Flow use that profile.
+profiles are available, choose one with ↑/↓ and press Enter, or click it. The
+choice is remembered for the next launch; favorites, playback, and Flow use
+that profile.
 Members with their own login credentials must log in separately.
 
 To change profiles, open Settings (`ctrl+o`) → Change profile, under Family
-account. If a remembered profile is no longer available, press `p` on the login
-error screen to choose another profile with the same ARL.
+account; `Esc` keeps the current profile. If a remembered profile is no longer
+available, press `p` on the login error screen to choose another profile with
+the same ARL.
 
 For live API validation, provide `DEEZER_TEST_ARL` and `DEEZER_TEST_PROFILE_ID`
 through the environment, then run:
@@ -120,7 +122,8 @@ deezer-tui -q   # the daemon reads the variable when it starts
 cargo build && DEEZER_TUI_FAKE_FAMILY=2 ./target/debug/deezer-tui
 ```
 
-`DEEZER_TUI_FAKE_FAMILY=1` gives an administrator with no other profile.
+`DEEZER_TUI_FAKE_FAMILY=1` gives an administrator with no other profile, so
+Settings has no Change profile.
 Choosing your own profile stores it as `family_profile_id` in `config.json`:
 set it back to `null` once done.
 

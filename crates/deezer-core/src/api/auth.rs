@@ -1,6 +1,6 @@
-use tracing::info;
+use tracing::{info, warn};
 
-use super::models::{DeezerError, UserData};
+use super::models::{DeezerError, FamilyProfile, UserData};
 use super::DeezerClient;
 
 const GW_LIGHT_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
@@ -46,9 +46,23 @@ impl DeezerClient {
             .add_cookie_str(&cookie, &DEEZER_URL.parse().unwrap());
         let body = self.fetch_login_data().await?;
         let mut user_data = parse_user_data(&body, None)?;
-        self.family_enabled = body["results"]["USER"]["MULTI_ACCOUNT"]["ENABLED"] == true
+        let family_admin = body["results"]["USER"]["MULTI_ACCOUNT"]["ENABLED"] == true
             && body["results"]["USER"]["MULTI_ACCOUNT"]["IS_SUB_ACCOUNT"] != true;
         self.session = Some(session_from_data(&user_data));
+
+        // List the profiles while the session is still the administrator's:
+        // after the switch below it belongs to the selected profile.
+        if family_admin {
+            match self.fetch_family_profiles().await {
+                Ok(profiles) => self.family_profiles = profiles,
+                // A remembered profile still logs in, it just cannot be
+                // switched this session.
+                Err(e) if profile_id.is_some() => {
+                    warn!(error = %e, "Could not list Family profiles");
+                }
+                Err(e) => return Err(e),
+            }
+        }
 
         if let Some(id) = profile_id {
             if id != user_data.user.user_id {
@@ -67,17 +81,14 @@ impl DeezerClient {
         Ok(session)
     }
 
-    /// Whether the logged-in ARL is a Deezer Family administrator's, i.e. it
-    /// can switch to the Family's profiles.
-    pub fn family_enabled(&self) -> bool {
-        self.family_enabled
+    /// Profiles the ARL can switch to, listed at login: the administrator's
+    /// own and the Family profiles it can log in as. Empty unless the ARL is a
+    /// Deezer Family administrator's; independent members need their own login.
+    pub fn family_profiles(&self) -> &[FamilyProfile] {
+        &self.family_profiles
     }
 
-    /// Selectable profiles only; independent members need their own login.
-    pub async fn family_profiles(&self) -> Result<Vec<super::models::FamilyProfile>, DeezerError> {
-        if !self.family_enabled {
-            return Ok(Vec::new());
-        }
+    async fn fetch_family_profiles(&self) -> Result<Vec<FamilyProfile>, DeezerError> {
         let results = self
             .gw_call("deezer.getChildAccounts", serde_json::json!({}))
             .await?;
