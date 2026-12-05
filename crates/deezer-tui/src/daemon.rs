@@ -232,6 +232,10 @@ pub struct Daemon {
     new_releases_selected: usize,
     new_releases_loading: bool,
     new_releases_error: bool,
+    /// When Discovery's feed last loaded with albums; `None` after a failure.
+    new_releases_loaded_at: Option<Instant>,
+    /// The load in flight was asked for by re-selecting Discovery.
+    new_releases_manual: bool,
 
     // Radios
     radios: Vec<RadioItem>,
@@ -415,6 +419,8 @@ impl Daemon {
             new_releases_selected: 0,
             new_releases_loading: false,
             new_releases_error: false,
+            new_releases_loaded_at: None,
+            new_releases_manual: false,
             radios: Vec::new(),
             radios_selected: 0,
             radios_loading: false,
@@ -721,14 +727,14 @@ impl Daemon {
             && tab == ActiveTab::Explore
             && self.explore_category == ExploreCategory::Discovery
         {
-            self.start_load_new_releases();
+            self.start_load_new_releases(false);
         }
         self.active_tab = tab;
     }
 
     /// Switch the active tab's category to `index` in its `ALL` list, resetting
     /// the selection and kicking off whatever load the new category needs.
-    /// Clicking the current Discovery category reloads the feed.
+    /// Re-selecting the current Discovery category reloads the feed.
     fn set_category_index(&mut self, index: usize) {
         match self.active_tab {
             ActiveTab::Search => {
@@ -762,9 +768,10 @@ impl Daemon {
                 if cat == self.explore_category && cat != ExploreCategory::Discovery {
                     return;
                 }
+                let refresh = cat == self.explore_category;
                 self.explore_category = cat;
                 match cat {
-                    ExploreCategory::Discovery => self.start_load_new_releases(),
+                    ExploreCategory::Discovery => self.start_load_new_releases(refresh),
                     ExploreCategory::Categories
                         if self.genres.is_empty() && !self.genres_loading =>
                     {
@@ -2406,13 +2413,19 @@ impl Daemon {
         });
     }
 
-    fn start_load_new_releases(&mut self) {
-        if self.is_offline || self.new_releases_loading {
+    /// Load Discovery's feed unless the last one is recent enough;
+    /// `manual` (re-selecting Discovery) always reloads.
+    fn start_load_new_releases(&mut self, manual: bool) {
+        if self.is_offline
+            || self.new_releases_loading
+            || (!manual && !new_releases_stale(self.new_releases_loaded_at, Instant::now()))
+        {
             return;
         }
 
         self.new_releases_loading = true;
         self.new_releases_error = false;
+        self.new_releases_manual = manual;
         // The channel is public, so use the cookie-free client and leave the
         // authenticated client available for album details and playback.
         let http = self.cdn_http.clone();
@@ -3761,13 +3774,20 @@ impl Daemon {
                                         .position(|album| album.album_id == selected.album_id)
                                 })
                                 .unwrap_or(0);
+                            // An empty feed is retried on the next visit.
+                            self.new_releases_loaded_at = (!albums.is_empty()).then(Instant::now);
                             self.new_releases = albums;
                         }
                         Err(err) => {
                             warn!(%err, "Failed to load new releases");
                             self.new_releases_error = true;
+                            self.new_releases_loaded_at = None;
+                            // A background refresh keeps the list on screen
+                            // quietly; only an empty list or a refresh the
+                            // user asked for reports the failure.
                             if self.active_tab == ActiveTab::Explore
                                 && self.explore_category == ExploreCategory::Discovery
+                                && (self.new_releases.is_empty() || self.new_releases_manual)
                             {
                                 self.status_msg = Some(t().discovery_error.into());
                             }
@@ -4645,6 +4665,16 @@ async fn fetch_stream(
     }
 }
 
+/// How long Discovery's feed is reused before entering Explore loads it again.
+/// Deezer's new releases change mostly once a week.
+const NEW_RELEASES_TTL: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// Whether entering Discovery should load its feed: never loaded with albums,
+/// the last load failed, or it is older than [`NEW_RELEASES_TTL`].
+fn new_releases_stale(loaded_at: Option<Instant>, now: Instant) -> bool {
+    loaded_at.is_none_or(|at| now.saturating_duration_since(at) >= NEW_RELEASES_TTL)
+}
+
 /// Development aid, debug builds only: `DEEZER_TUI_FAKE_FAMILY=N` makes any
 /// account act as a Deezer Family administrator with N selectable profiles,
 /// its own plus N-1 fake ones, to exercise the profile picker and Settings →
@@ -4720,7 +4750,23 @@ mod dev_fake_family {
 
 #[cfg(test)]
 mod tests {
-    use super::{forward_candidates, playlist_queue, queue_behind_playing, shuffled_indices};
+    use super::{
+        forward_candidates, new_releases_stale, playlist_queue, queue_behind_playing,
+        shuffled_indices, NEW_RELEASES_TTL,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn discovery_reloads_only_a_missing_or_old_feed() {
+        let now = Instant::now() + NEW_RELEASES_TTL;
+        assert!(new_releases_stale(None, now));
+        assert!(!new_releases_stale(Some(now), now));
+        assert!(!new_releases_stale(
+            Some(now - NEW_RELEASES_TTL + Duration::from_secs(1)),
+            now
+        ));
+        assert!(new_releases_stale(Some(now - NEW_RELEASES_TTL), now));
+    }
     use deezer_core::api::models::TrackData;
 
     fn track(id: &str) -> TrackData {
