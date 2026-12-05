@@ -1,4 +1,4 @@
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::models::{DeezerError, FamilyProfile, UserData};
 use super::DeezerClient;
@@ -28,6 +28,7 @@ impl DeezerClient {
         profile_id: Option<u64>,
     ) -> Result<Session, DeezerError> {
         *self = Self::new()?;
+        debug!(profile_id, "Authenticating with ARL token");
         let result = self.login_inner(arl, profile_id).await;
         if result.is_err() {
             self.session = None;
@@ -77,7 +78,20 @@ impl DeezerClient {
         }
         let session = session_from_data(&user_data);
         self.session = Some(session.clone());
-        info!(user_id = session.user_id, name = %session.user_name, "Authenticated successfully");
+        // The selected profile's rights: what explains a missing quality or a
+        // region-blocked track in a user's log.
+        let options = &user_data.user.options;
+        info!(
+            user_id = session.user_id,
+            name = %session.user_name,
+            offer = %user_data.offer.as_ref().map_or("unknown", |o| o.offer_name.as_str()),
+            web_streaming = options.web_streaming,
+            web_hq = options.web_hq,
+            web_lossless = options.web_lossless,
+            license_country = %options.license_country,
+            family_profiles = self.family_profiles.len(),
+            "Authenticated successfully"
+        );
         Ok(session)
     }
 
