@@ -5,15 +5,20 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Deezer Family: choose a profile after login, remembered across launches; switch it from Settings (`ctrl+o`) → Change profile
+- Deezer Family: choose a profile after login, remembered across launches; switch it from Settings (`ctrl+o`) → Change profile. Only for family account admin.
 - Explore > Discovery: Deezer's new album releases, newest first (`x` for the album menu)
 - Category pages: New releases tab
-- `m Mix` in the player bar (or `m`, also in album / playlist / queue views): mix inspired by the focused track, or the playing one
+- `m Mix` in the player bar (or `m`, also in album / playlist / queue views): mix inspired by the focused track, or the playing one when no track is focused
+- HTTP and SOCKS5 proxies, through the `HTTPS_PROXY` or `ALL_PROXY` environment variable
 
 ### Fixed
-- Mix inspired by the playing track (track menu) no longer restarts it: the mix follows it in the queue
 - Config file holding your login is now readable only by you
 - No more debug files with your account data left in `/tmp`
+- Logging out or changing profile stops offline downloads in progress, without leaving their files on disk
+- Albums and playlists saved offline no longer list tracks whose download failed
+- Downloaded music no longer disappears from Downloads after a crash
+- No update prompt when deezer-tui was installed by a package manager, which handles updates itself
+- Self-update no longer downloads through a shared file in `/tmp`
 
 ## [1.21.1] - 2026-11-14
 
