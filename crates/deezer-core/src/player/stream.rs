@@ -517,6 +517,64 @@ mod tests {
     use super::*;
     use std::thread;
 
+    /// Proxies come from `HTTPS_PROXY` / `ALL_PROXY` (reqwest's system proxy);
+    /// SOCKS ones only work with reqwest's `socks` feature, which this guards.
+    #[tokio::test]
+    async fn requests_go_through_a_socks5_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let proxy = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut greeting = [0u8; 2];
+            s.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting[0], 5, "SOCKS5 greeting");
+            let mut methods = vec![0u8; usize::from(greeting[1])];
+            s.read_exact(&mut methods).await.unwrap();
+            s.write_all(&[5, 0]).await.unwrap(); // no authentication
+            let mut request = [0u8; 4];
+            s.read_exact(&mut request).await.unwrap();
+            assert_eq!(request[..2], [5, 1], "CONNECT");
+            assert_eq!(request[3], 3, "socks5h sends the host name, not an address");
+            let mut len = [0u8; 1];
+            s.read_exact(&mut len).await.unwrap();
+            let mut host_port = vec![0u8; usize::from(len[0]) + 2];
+            s.read_exact(&mut host_port).await.unwrap();
+            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+            // Tunnel open: answer the HTTP request in place of the server.
+            let mut received = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&chunk[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&host_port[..host_port.len() - 2]).into_owned()
+        });
+
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("socks5h://{addr}")).unwrap())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let body = client
+            .get("http://deezer.test/")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "ok");
+        assert_eq!(proxy.await.unwrap(), "deezer.test");
+    }
+
     fn reader(total_len: Option<u64>) -> StreamReader {
         StreamReader {
             buf: Arc::new(StreamBuffer::new(total_len).unwrap()),

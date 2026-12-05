@@ -101,6 +101,7 @@ rodio → cpal → OS audio. Linux: ALSA (`libasound2`). macOS: CoreAudio. Windo
 - CI: **CircleCI** — Linux x86_64, Linux aarch64, macOS universal (no Windows build)
 - Lint: `clippy` pedantic. Format: `rustfmt` default, `.githooks/pre-commit` auto-formats staged `.rs`
 - Config: JSON in XDG config dir (`~/.config/deezer-tui/config.json` on Linux)
+- Proxies: reqwest system proxy, `HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY` (`socks` feature → `socks5://`, `socks5h://`), read when the daemon starts. Never `.no_proxy()` a client
 
 ## Build & Verify
 

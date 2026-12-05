@@ -40,6 +40,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ✅ Deezer Family profiles<br>
 ✅ A lot of [shortcuts](#useful-shortcuts)<br>
 ✅ Mouse events<br>
+✅ HTTP and SOCKS5 proxies (`HTTPS_PROXY`, `ALL_PROXY`)<br>
 ✅ Background player<br>
 ✅ Themes, from official Deezer themes<br>
 ✅ Audio quality selection (MP3 64/128/320, FLAC)<br>
