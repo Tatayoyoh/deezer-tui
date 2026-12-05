@@ -37,6 +37,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ## Features
 
 ✅ Login through deezer.com<br>
+✅ Deezer Family profiles<br>
 ✅ A lot of [shortcuts](#useful-shortcuts)<br>
 ✅ Mouse events<br>
 ✅ Background player<br>
@@ -66,19 +67,6 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 * Waiting list [`w`]
 * Seek forward on playing track [`ctrl+→`]
 * Seek backward on playing track [`ctrl+←`]
-
-## Deezer Family profiles
-
-Log in with the Family administrator's ARL or use browser login. When multiple
-profiles are available, choose one with ↑/↓ and press Enter, or click it. The
-choice is remembered for the next launch; favorites, playback, and Flow use
-that profile.
-Members with their own login credentials must log in separately.
-
-To change profiles, open Settings (`ctrl+o`) → Change profile, under Family
-account; `Esc` keeps the current profile. If a remembered profile is no longer
-available, press `p` on the login error screen to choose another profile with
-the same ARL.
 
 ## In action
 
