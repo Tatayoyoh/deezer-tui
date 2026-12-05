@@ -10,6 +10,12 @@ license.workspace = true
 name = "deezer-tui"
 path = "src/main.rs"
 
+[features]
+default = ["self-update"]
+# Release check and installer. Distribution packages build with
+# --no-default-features: their package manager delivers updates.
+self-update = []
+
 [dependencies]
 deezer-core = { path = "../deezer-core" }
 tokio = { workspace = true }

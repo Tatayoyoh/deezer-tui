@@ -2,13 +2,13 @@
 
 ## Overview
 
-Self-contained Deezer player in terminal. Rust, ~5-8 MB RAM, single static binary ~5 MB. No external media player (no mpv/vlc/ffmpeg). Pure-Rust decoding (`symphonia`, MP3 + FLAC), no system codecs.
+Self-contained Deezer player in terminal. Rust, ~5-8 MB RAM, single binary ~5 MB. No external media player (no mpv/vlc/ffmpeg). Pure-Rust decoding (`symphonia`, MP3 + FLAC), no system codecs.
 
 ## Architecture
 
 Cargo workspace, 2 crates:
 - `crates/deezer-core` — lib, all business logic. `api/` (private API client: `auth`, `gateway` = gw-light.php, `media` = get_url, `models` = serde types), `decrypt.rs`, `player/` (`engine` rodio playback + queue, `eq` 10-band biquad EQ as rodio `Source` wrapper, `flac` seekable decoder, `stream` progressive download + decrypt backed by anonymous cache file, `state`), `offline.rs` (downloaded tracks index; audio files it does not list pruned at daemon start and on logout), `config.rs`.
-- `crates/deezer-tui` — binary, rendering + input only. `main` (fork daemon/client), `daemon`, `client`, `protocol` (IPC), `ui/` (ratatui), `theme`, `i18n`, `web_login`, `mpris` (Linux D-Bus), `release_notes`, `favorites_cache`, `terminal_text` (sanitize untrusted metadata), `completions`. Album/artist art via `ratatui-image` (Sixel, Kitty, iTerm2, halfblocks).
+- `crates/deezer-tui` — binary, rendering + input only. `main` (fork daemon/client), `daemon`, `client`, `protocol` (IPC), `ui/` (ratatui), `theme`, `i18n`, `web_login`, `mpris` (Linux D-Bus), `release_notes`, `self_update` (GitHub release check + install; `self-update` cargo feature, default on, off for distro packages: `docs/PACKAGING.md`), `favorites_cache`, `terminal_text` (sanitize untrusted metadata), `completions`. Album/artist art via `ratatui-image` (Sixel, Kitty, iTerm2, halfblocks).
 
 **Rule: `deezer-core` NEVER depends on any TUI/UI crate.** Clean async API any frontend (TUI, GUI, web, CLI) can consume → swap frontend (egui, iced, tauri) without touching audio/API, unit-test logic without UI.
 

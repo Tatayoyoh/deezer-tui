@@ -7,6 +7,7 @@ mod i18n;
 mod mpris;
 mod protocol;
 mod release_notes;
+mod self_update;
 mod terminal_text;
 mod theme;
 mod ui;

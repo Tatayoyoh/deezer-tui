@@ -451,6 +451,8 @@ pub struct Strings {
     pub update_downloading: &'static str,
     pub update_failed: &'static str,
     pub update_restart_manually: &'static str,
+    // Only the installer prints it, left out of --no-default-features builds.
+    #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
     pub update_sudo_prompt: &'static str,
 }
 

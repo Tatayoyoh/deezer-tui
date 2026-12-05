@@ -34,6 +34,7 @@ use deezer_core::player::state::{PlaybackStatus, RepeatMode};
 
 use crate::i18n::{self, t, Locale};
 use crate::release_notes::{self, NoteLine};
+use crate::self_update;
 use deezer_core::offline::OfflineTrack;
 
 use crate::protocol::{
@@ -2202,10 +2203,11 @@ impl Client {
 
         // Spawn update check in background (non-blocking)
         let (update_tx, mut update_rx) = mpsc::unbounded_channel::<(String, String)>();
-        if !config.skip_update_check {
+        let update_check = self_update::enabled(config.skip_update_check);
+        if update_check {
             let tx = update_tx.clone();
             tokio::spawn(async move {
-                if let Some(result) = check_for_update().await {
+                if let Some(result) = self_update::check().await {
                     let _ = tx.send(result);
                 }
             });
@@ -2245,7 +2247,7 @@ impl Client {
         // Main client loop
         let mut running = true;
         let mut send_shutdown = false;
-        let mut update_check_done = config.skip_update_check;
+        let mut update_check_done = !update_check;
         let mut prev_over_image = false;
 
         while running {
@@ -2352,7 +2354,7 @@ impl Client {
                         restore_terminal();
                         drop(terminal);
 
-                        let update_result = perform_update(&download_url).await;
+                        let update_result = self_update::install(&download_url).await;
 
                         // Always re-create terminal (borrow checker requires it)
                         enable_raw_mode()?;
@@ -5830,19 +5832,6 @@ enum KeyAction {
 
 // ── Update check & install ──────────────────────────────────────────
 
-/// Simple semver comparison: returns true if `remote` > `current`.
-fn version_is_newer(remote: &str, current: &str) -> bool {
-    let parse = |s: &str| -> (u32, u32, u32) {
-        let parts: Vec<u32> = s.split('.').filter_map(|p| p.parse().ok()).collect();
-        (
-            parts.first().copied().unwrap_or(0),
-            parts.get(1).copied().unwrap_or(0),
-            parts.get(2).copied().unwrap_or(0),
-        )
-    };
-    parse(remote) > parse(current)
-}
-
 /// Wait for the daemon to fully exit before launching the new binary.
 /// Sends SIGTERM if the daemon is still alive after a grace period.
 async fn wait_for_daemon_exit() {
@@ -5876,120 +5865,6 @@ async fn wait_for_daemon_exit() {
     }
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_file(&pid_file);
-}
-
-/// Check GitHub for a newer release. Returns (version, download_url) if newer.
-async fn check_for_update() -> Option<(String, String)> {
-    let url = "https://api.github.com/repos/Tatayoyoh/deezer-tui/releases/latest";
-
-    let client = reqwest::Client::builder()
-        .user_agent("deezer-tui")
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?;
-
-    let resp = client.get(url).send().await.ok()?;
-    let json: serde_json::Value = resp.json().await.ok()?;
-
-    let tag = json["tag_name"].as_str()?;
-    let remote_version = tag.strip_prefix('v').unwrap_or(tag);
-    let current_version = env!("CARGO_PKG_VERSION");
-
-    if !version_is_newer(remote_version, current_version) {
-        return None;
-    }
-
-    // Select correct asset for this platform
-    let asset_name = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => "deezer-tui-linux-x86_64",
-        ("linux", "aarch64") => "deezer-tui-linux-aarch64",
-        ("macos", _) => "deezer-tui-macos-universal",
-        _ => return None,
-    };
-
-    let assets = json["assets"].as_array()?;
-    let download_url = assets
-        .iter()
-        .find(|a| a["name"].as_str() == Some(asset_name))
-        .and_then(|a| a["browser_download_url"].as_str())
-        .map(String::from)?;
-
-    Some((remote_version.to_string(), download_url))
-}
-
-/// Download the new binary and replace the current executable.
-/// Returns the path of the installed binary.
-async fn perform_update(download_url: &str) -> Result<std::path::PathBuf> {
-    use std::io::Write;
-
-    let current_exe = std::env::current_exe()
-        .map_err(|e| anyhow::anyhow!("Cannot determine current binary path: {e}"))?;
-
-    // Download the new binary
-    let client = reqwest::Client::builder()
-        .user_agent("deezer-tui")
-        .timeout(Duration::from_secs(120))
-        .build()?;
-
-    let resp = client.get(download_url).send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("Download failed: HTTP {}", resp.status());
-    }
-
-    let bytes = resp.bytes().await?;
-    let tmp_path = std::path::PathBuf::from("/tmp/deezer-tui-update.tmp");
-
-    // Write to temp file
-    {
-        let mut f = std::fs::File::create(&tmp_path)?;
-        f.write_all(&bytes)?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))?;
-    }
-
-    // Try direct rename first (works if same filesystem and writable)
-    if std::fs::rename(&tmp_path, &current_exe).is_ok() {
-        return Ok(current_exe);
-    }
-
-    // Rename failed — try sudo install (needed for e.g. /usr/local/bin)
-    // Re-open /dev/tty so sudo can prompt for a password even if
-    // stdin/stdout were redirected by the TUI or by tokio.
-    eprintln!("{}", t().update_sudo_prompt);
-
-    let tty_in = std::fs::File::open("/dev/tty")
-        .map_err(|e| anyhow::anyhow!("Cannot open /dev/tty for sudo prompt: {e}"))?;
-    let tty_out = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/tty")
-        .map_err(|e| anyhow::anyhow!("Cannot open /dev/tty for sudo output: {e}"))?;
-
-    let status = std::process::Command::new("sudo")
-        .args([
-            "install",
-            "-m",
-            "755",
-            tmp_path.to_str().unwrap_or("/tmp/deezer-tui-update.tmp"),
-            current_exe
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("Invalid binary path"))?,
-        ])
-        .stdin(std::process::Stdio::from(tty_in))
-        .stdout(std::process::Stdio::from(tty_out.try_clone()?))
-        .stderr(std::process::Stdio::from(tty_out))
-        .status()?;
-
-    let _ = std::fs::remove_file(&tmp_path);
-
-    if !status.success() {
-        anyhow::bail!("sudo install failed (exit code: {:?})", status.code());
-    }
-
-    Ok(current_exe)
 }
 
 /// Profile selection uses public IDs only; credentials stay in the daemon.

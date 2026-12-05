@@ -93,6 +93,8 @@ cargo build --release
 
 Tests, development builds and live checks: [docs/TESTING.md](docs/TESTING.md).
 
+Packaging for a distribution: [docs/PACKAGING.md](docs/PACKAGING.md).
+
 ## Made with our brave Claude Code
 
 And drived by human goods ideas.

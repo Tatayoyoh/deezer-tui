@@ -88,6 +88,9 @@ jobs:
       - run:
           name: Test
           command: cargo test --release
+      - run:
+          name: Build without self-update (distribution packages)
+          command: cargo check -p deezer-tui --no-default-features --all-targets
       - save-cargo-cache
 
   # ── Release builds: only on tags ────────────────────────────
