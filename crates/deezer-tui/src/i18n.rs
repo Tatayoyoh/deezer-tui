@@ -332,6 +332,8 @@ pub struct Strings {
     pub status_album_saved_offline: &'static str,
     pub status_playlist_saved_offline: &'static str,
     pub status_offline_download_error: &'static str,
+    pub status_offline_partial: &'static str,
+    pub offline_no_track_saved: &'static str,
     pub status_removed_offline: &'static str,
     pub hint_download_album: &'static str,
     pub hint_open_tracks: &'static str,
@@ -663,6 +665,11 @@ impl Strings {
         format!("{} {}%", self.status_downloading_track, percent)
     }
 
+    /// Format "{saved}/{total} tracks saved for offline, the others failed"
+    pub fn fmt_offline_partial(&self, saved: usize, total: usize) -> String {
+        format!("{saved}/{total} {}", self.status_offline_partial)
+    }
+
     /// Format "Profile loaded: {name}"
     pub fn fmt_profile_loaded(&self, name: &str) -> String {
         format!("{} {}", self.status_profile_loaded, name)
@@ -978,6 +985,8 @@ static EN: Strings = Strings {
     status_album_saved_offline: "Album saved for offline",
     status_playlist_saved_offline: "Playlist saved for offline",
     status_offline_download_error: "Offline download error",
+    status_offline_partial: "tracks saved for offline, the others failed",
+    offline_no_track_saved: "no track could be downloaded",
     status_removed_offline: "Removed from offline",
     hint_download_album: " download  ",
     hint_open_tracks: "Enter open tracks",
@@ -1342,6 +1351,8 @@ static FR: Strings = Strings {
     status_album_saved_offline: "Album sauvegardé hors-ligne",
     status_playlist_saved_offline: "Playlist sauvegardée hors-ligne",
     status_offline_download_error: "Erreur de téléchargement hors-ligne",
+    status_offline_partial: "titres sauvegardés hors-ligne, les autres ont échoué",
+    offline_no_track_saved: "aucun titre n'a pu être téléchargé",
     status_removed_offline: "Supprimé du mode hors-ligne",
     hint_download_album: " télécharger  ",
     hint_open_tracks: "Entrée ouvrir les titres",
@@ -1705,6 +1716,8 @@ static ES: Strings = Strings {
     status_album_saved_offline: "Álbum guardado sin conexión",
     status_playlist_saved_offline: "Playlist guardada sin conexión",
     status_offline_download_error: "Error de descarga sin conexión",
+    status_offline_partial: "pistas guardadas sin conexión, las demás fallaron",
+    offline_no_track_saved: "no se pudo descargar ninguna pista",
     status_removed_offline: "Eliminado del modo sin conexión",
     hint_download_album: " descargar  ",
     hint_open_tracks: "Enter abrir pistas",
@@ -2068,6 +2081,8 @@ static PT: Strings = Strings {
     status_album_saved_offline: "Álbum salvo para offline",
     status_playlist_saved_offline: "Playlist salva para offline",
     status_offline_download_error: "Erro ao baixar para offline",
+    status_offline_partial: "faixas salvas para offline, as outras falharam",
+    offline_no_track_saved: "nenhuma faixa pôde ser baixada",
     status_removed_offline: "Removido do modo offline",
     hint_download_album: " baixar  ",
     hint_open_tracks: "Enter abrir faixas",
@@ -2431,6 +2446,8 @@ static DE: Strings = Strings {
     status_album_saved_offline: "Album offline gespeichert",
     status_playlist_saved_offline: "Playlist offline gespeichert",
     status_offline_download_error: "Offline-Download-Fehler",
+    status_offline_partial: "Titel offline gespeichert, die übrigen schlugen fehl",
+    offline_no_track_saved: "kein Titel konnte heruntergeladen werden",
     status_removed_offline: "Aus Offline entfernt",
     hint_download_album: " herunterladen  ",
     hint_open_tracks: "Enter Titel öffnen",

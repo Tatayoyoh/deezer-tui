@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -166,12 +166,16 @@ enum AsyncResult {
         quality: AudioQuality,
     },
     OfflineTrackSaveError(String),
+    /// `saved`: ids of the tracks whose audio this download wrote.
     OfflineAlbumSaved {
         album: AlbumDetail,
+        saved: HashSet<String>,
     },
     OfflineAlbumSaveError(String),
+    /// `saved`: ids of the tracks whose audio this download wrote.
     OfflinePlaylistSaved {
         playlist: PlaylistDetail,
+        saved: HashSet<String>,
     },
     OfflinePlaylistSaveError(String),
     /// Progress of an ongoing offline playlist download, 0-100.
@@ -254,6 +258,8 @@ pub struct Daemon {
 
     // Offline
     offline_index: OfflineIndex,
+    /// Offline downloads in flight, stopped when the account changes.
+    offline_tasks: Vec<tokio::task::AbortHandle>,
     offline_category: OfflineCategory,
     offline_selected: usize,
     offline_loading: bool,
@@ -409,7 +415,8 @@ impl Daemon {
             favorite_album_ids: Vec::new(),
             favorites_cache,
 
-            offline_index: OfflineIndex::load(),
+            offline_index: load_offline_index(),
+            offline_tasks: Vec::new(),
             offline_category: OfflineCategory::default(),
             offline_selected: 0,
             offline_loading: false,
@@ -1524,6 +1531,13 @@ impl Daemon {
         // In-flight reads/playback from the old account must never
         // populate the next profile's state or persistent cache.
         (self.async_tx, self.async_rx) = tokio::sync::mpsc::unbounded_channel();
+        // Downloads belong to the account being left: stop them and drop the
+        // audio they wrote without reaching the index. A task caught mid-write
+        // on another thread may leave one file, pruned at the next start.
+        for task in self.offline_tasks.drain(..) {
+            task.abort();
+        }
+        self.offline_index.prune_orphan_files();
         self.track_generation = self.track_generation.wrapping_add(1);
         self.prefetch = None;
         self.favorite_track_ids.clear();
@@ -3816,8 +3830,17 @@ impl Daemon {
                     self.offline_loading = false;
                     self.status_msg = Some(t().fmt_error(t().status_offline_download_error, &err));
                 }
-                AsyncResult::OfflineAlbumSaved { album } => {
+                AsyncResult::OfflineAlbumSaved { mut album, saved } => {
                     self.offline_loading = false;
+                    let total = keep_offline_tracks(&mut album.tracks, &saved, &self.offline_index);
+                    if album.tracks.is_empty() {
+                        self.status_msg = Some(t().fmt_error(
+                            t().status_offline_download_error,
+                            t().offline_no_track_saved,
+                        ));
+                        continue;
+                    }
+                    album.nb_tracks = album.tracks.len() as u64;
                     // Add individual tracks to the index
                     for track in &album.tracks {
                         if !self.offline_index.has_track(&track.track_id) {
@@ -3825,16 +3848,34 @@ impl Daemon {
                                 .add_track(track.clone(), self.config.quality);
                         }
                     }
+                    let saved = album.tracks.len();
                     self.offline_index.add_album(album);
                     let _ = self.offline_index.save();
-                    self.status_msg = Some(t().status_album_saved_offline.into());
+                    self.status_msg = Some(if saved < total {
+                        t().fmt_offline_partial(saved, total)
+                    } else {
+                        t().status_album_saved_offline.into()
+                    });
                 }
                 AsyncResult::OfflineAlbumSaveError(err) => {
                     self.offline_loading = false;
                     self.status_msg = Some(t().fmt_error(t().status_offline_download_error, &err));
                 }
-                AsyncResult::OfflinePlaylistSaved { playlist } => {
+                AsyncResult::OfflinePlaylistSaved {
+                    mut playlist,
+                    saved,
+                } => {
                     self.offline_loading = false;
+                    let total =
+                        keep_offline_tracks(&mut playlist.tracks, &saved, &self.offline_index);
+                    if playlist.tracks.is_empty() {
+                        self.status_msg = Some(t().fmt_error(
+                            t().status_offline_download_error,
+                            t().offline_no_track_saved,
+                        ));
+                        continue;
+                    }
+                    playlist.nb_tracks = playlist.tracks.len() as u64;
                     // Add individual tracks to the index
                     for track in &playlist.tracks {
                         if !self.offline_index.has_track(&track.track_id) {
@@ -3842,9 +3883,14 @@ impl Daemon {
                                 .add_track(track.clone(), self.config.quality);
                         }
                     }
+                    let saved = playlist.tracks.len();
                     self.offline_index.add_playlist(playlist);
                     let _ = self.offline_index.save();
-                    self.status_msg = Some(t().status_playlist_saved_offline.into());
+                    self.status_msg = Some(if saved < total {
+                        t().fmt_offline_partial(saved, total)
+                    } else {
+                        t().status_playlist_saved_offline.into()
+                    });
                 }
                 AsyncResult::OfflinePlaylistSaveError(err) => {
                     self.offline_loading = false;
@@ -3958,6 +4004,12 @@ impl Daemon {
         }
     }
 
+    /// Run an offline download, keeping a handle to stop it on logout.
+    fn spawn_offline_task(&mut self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.offline_tasks.retain(|t| !t.is_finished());
+        self.offline_tasks.push(tokio::spawn(task).abort_handle());
+    }
+
     fn start_download_offline(&mut self, track: TrackData) {
         if self.is_offline {
             self.status_msg = Some(t().no_internet.into());
@@ -3981,7 +4033,7 @@ impl Daemon {
         let tx = self.async_tx.clone();
         let quality = self.config.quality;
 
-        tokio::spawn(async move {
+        self.spawn_offline_task(async move {
             // Ensure we have a track token
             let track = {
                 let client = client.lock().await;
@@ -4056,7 +4108,7 @@ impl Daemon {
         let tx = self.async_tx.clone();
         let quality = self.config.quality;
 
-        tokio::spawn(async move {
+        self.spawn_offline_task(async move {
             // First fetch album detail
             let detail = {
                 let client = client.lock().await;
@@ -4069,7 +4121,8 @@ impl Daemon {
                 }
             };
 
-            // Download each track
+            // Download each track, noting which ones were saved.
+            let mut saved = HashSet::new();
             for track in &detail.tracks {
                 let track = {
                     let client = client.lock().await;
@@ -4096,13 +4149,18 @@ impl Daemon {
                 .await
                 {
                     Ok(audio_data) => {
-                        let _ = OfflineIndex::save_track_audio(&track.track_id, &audio_data);
+                        if OfflineIndex::save_track_audio(&track.track_id, &audio_data).is_ok() {
+                            saved.insert(track.track_id.clone());
+                        }
                     }
                     Err(_) => continue,
                 }
             }
 
-            let _ = tx.send(AsyncResult::OfflineAlbumSaved { album: detail });
+            let _ = tx.send(AsyncResult::OfflineAlbumSaved {
+                album: detail,
+                saved,
+            });
         });
     }
 
@@ -4125,7 +4183,7 @@ impl Daemon {
         let tx = self.async_tx.clone();
         let quality = self.config.quality;
 
-        tokio::spawn(async move {
+        self.spawn_offline_task(async move {
             // First fetch playlist detail (tracks list)
             let detail = {
                 let client = client.lock().await;
@@ -4141,6 +4199,7 @@ impl Daemon {
             // Download each track, reporting progress as a percentage. Tracks
             // that fail are skipped but still count towards progress.
             let total = detail.tracks.len();
+            let mut saved = HashSet::new();
             for (i, track) in detail.tracks.iter().enumerate() {
                 'track: {
                     let track = {
@@ -4167,7 +4226,9 @@ impl Daemon {
                     )
                     .await
                     {
-                        let _ = OfflineIndex::save_track_audio(&track.track_id, &audio_data);
+                        if OfflineIndex::save_track_audio(&track.track_id, &audio_data).is_ok() {
+                            saved.insert(track.track_id.clone());
+                        }
                     }
                 }
 
@@ -4175,7 +4236,10 @@ impl Daemon {
                 let _ = tx.send(AsyncResult::OfflineDownloadProgress { percent });
             }
 
-            let _ = tx.send(AsyncResult::OfflinePlaylistSaved { playlist: detail });
+            let _ = tx.send(AsyncResult::OfflinePlaylistSaved {
+                playlist: detail,
+                saved,
+            });
         });
     }
 
@@ -4668,6 +4732,32 @@ async fn fetch_stream(
     }
 }
 
+/// Keep the tracks of a downloaded album or playlist that have audio on disk:
+/// saved by this download or already offline. Returns how many it listed.
+fn keep_offline_tracks(
+    tracks: &mut Vec<TrackData>,
+    saved: &HashSet<String>,
+    index: &OfflineIndex,
+) -> usize {
+    let total = tracks.len();
+    tracks.retain(|t| saved.contains(&t.track_id) || index.has_track(&t.track_id));
+    total
+}
+
+/// The offline index, cleared of audio files left by downloads a previous
+/// run did not finish (daemon killed, logout mid-download).
+fn load_offline_index() -> OfflineIndex {
+    let index = OfflineIndex::load();
+    let pruned = index.prune_orphan_files();
+    if pruned > 0 {
+        info!(
+            pruned,
+            "Removed audio files of unfinished offline downloads"
+        );
+    }
+    index
+}
+
 /// Longest wait for a genre's channel page. Its albums only fill the New
 /// releases tab, so a slow page must not hold the whole genre back.
 const GENRE_RELEASES_TIMEOUT: Duration = Duration::from_secs(10);
@@ -4803,6 +4893,20 @@ mod tests {
         assert!(failed.is_empty());
         let hung = genre_releases_within(limit, 152, std::future::pending()).await;
         assert!(hung.is_empty());
+    }
+
+    #[test]
+    fn downloaded_collections_keep_only_tracks_with_audio() {
+        let mut index = deezer_core::offline::OfflineIndex::default();
+        index.add_track(
+            track("already"),
+            deezer_core::api::models::AudioQuality::Mp3_128,
+        );
+        let mut tracks = vec![track("saved"), track("failed"), track("already")];
+        let saved = ["saved".to_owned()].into_iter().collect();
+        assert_eq!(super::keep_offline_tracks(&mut tracks, &saved, &index), 3);
+        let ids: Vec<_> = tracks.iter().map(|t| t.track_id.as_str()).collect();
+        assert_eq!(ids, ["saved", "already"]);
     }
 
     #[test]
