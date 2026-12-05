@@ -560,6 +560,10 @@ pub struct DaemonSnapshot {
     pub login_loading: bool,
     #[serde(default)]
     pub family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
+    /// The login error came from a Family profile login: `p` can retry with
+    /// the administrator's ARL to pick another profile.
+    #[serde(default)]
+    pub family_profile_retry: bool,
     #[serde(default)]
     pub user_name: Option<String>,
     #[serde(default)]
@@ -639,6 +643,7 @@ impl Default for DaemonSnapshot {
             login_error: None,
             login_loading: false,
             family_profiles: Vec::new(),
+            family_profile_retry: false,
             user_name: None,
             is_offline: false,
         }

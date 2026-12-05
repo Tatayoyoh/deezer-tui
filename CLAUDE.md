@@ -79,8 +79,8 @@ rodio → cpal → OS audio. Linux: ALSA (`libasound2`). macOS: CoreAudio. Windo
 - Tabs (`ActiveTab`): Search, Favorites, Explore, Downloads. Player bar always visible at bottom. `h`/`l` switch category:
   - Search: All, Tracks, Artists, Albums, Playlists, Podcasts, Episodes, Profiles
   - Favorites: Recently Played, Tracks, Artists, Albums, Playlists, Following
-  - Explore: Moods, Categories, Radios
-- Login screen when no credentials: pixel-art logo, ARL or email/password, `w` = web login.
+  - Explore: Moods, Categories, Radios, Discovery (new releases scraped from public `deezer.com/en/channels/*` pages, `api/releases.rs`)
+- Login screen when no credentials: pixel-art logo, ARL or email/password, `w` = web login. Deezer Family admin ARL → profile picker; choice in `config.family_profile_id`, profile JWT via `auth.deezer.com/login/arl` with `account_id`.
 - Overlays: context menu, queue, album / artist / playlist / genre detail, help, settings (themes), equalizer, info.
 - Info modal opens by itself on first launch of new version, with release notes since last version used (`release_notes.rs`: CHANGELOG embedded via `include_str!`, last version in `<config_dir>/last_version`).
 - Shortcuts: user list in README `## Useful shortcuts` + help overlay `ui/popup.rs::draw_help_overlay`. Key handling in `client.rs` `handle_*_key` fns (`handle_main_key`, `handle_overlay_key`, one per detail view) — check there for conflicts before adding a key.

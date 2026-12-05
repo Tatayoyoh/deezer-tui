@@ -1274,6 +1274,19 @@ impl Daemon {
                 self.status_msg = None;
                 self.login_error = None;
                 self.login_loading = false;
+                // Results of in-flight loads went down the dropped channel:
+                // clear their flags, or the guarded loads never restart.
+                self.search_loading = false;
+                self.favorites_loading = false;
+                self.new_releases_loading = false;
+                self.radios_loading = false;
+                self.moods_loading = false;
+                self.genres_loading = false;
+                self.offline_loading = false;
+                self.album_detail_loading = false;
+                self.artist_detail_loading = false;
+                self.playlist_detail_loading = false;
+                self.genre_detail_loading = false;
             }
             Command::LoadRadios => {
                 self.start_load_radios();
@@ -1496,6 +1509,9 @@ impl Daemon {
             login_error: self.login_error.clone(),
             login_loading: self.login_loading,
             family_profiles: self.family_profiles.clone(),
+            family_profile_retry: self.login_error.is_some()
+                && self.config.arl.is_some()
+                && (self.config.family_profile_id.is_some() || !self.family_profiles.is_empty()),
             user_name: self.user_name.clone(),
             is_offline: self.is_offline,
         }

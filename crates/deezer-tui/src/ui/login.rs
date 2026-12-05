@@ -104,15 +104,26 @@ fn draw_button_mode(frame: &mut Frame, view: &ViewState, area: Rect) {
     frame.render_widget(button, chunks[2]);
 
     // Hint / error
+    // A Span is a single line (ratatui drops '\n'): build one Line per row.
     let hint_text = if view.login_loading {
-        Span::styled(s.login_connecting, Style::default().fg(Color::Cyan))
+        Text::from(Span::styled(
+            s.login_connecting,
+            Style::default().fg(Color::Cyan),
+        ))
     } else if let Some(ref error) = view.login_error {
-        Span::styled(
-            format!("{error}\np: {}", s.family_profile_title),
+        let mut lines = vec![Line::styled(
+            error.as_str(),
             Style::default().fg(Color::Red),
-        )
+        )];
+        if view.family_profile_retry {
+            lines.push(Line::styled(
+                format!("p: {}", s.family_profile_title),
+                Theme::dim(),
+            ));
+        }
+        Text::from(lines)
     } else {
-        Span::styled(s.login_hint, Theme::dim())
+        Text::from(Span::styled(s.login_hint, Theme::dim()))
     };
     let hint = Paragraph::new(hint_text).alignment(Alignment::Center);
     frame.render_widget(hint, chunks[4]);

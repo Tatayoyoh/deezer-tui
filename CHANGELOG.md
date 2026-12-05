@@ -6,13 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Deezer Family: choose a profile after login, remembered across launches
-- Explore > Discovery: Deezer's new album releases, newest first
+- Explore > Discovery: Deezer's new album releases, newest first (`x` for the album menu)
 - Category pages: New releases tab
 - `m Mix` button in the player bar (or `m`) starts a mix inspired by the playing track
 
 ### Fixed
-- Switching Deezer Family profile no longer shows the previous profile's favorites
 - Config file holding your login is now readable only by you
+- No more debug files with your account data left in `/tmp`
 
 ## [1.21.1] - 2026-11-14
 

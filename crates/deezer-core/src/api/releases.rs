@@ -121,8 +121,9 @@ fn parse_album(item: &Value) -> Option<AlbumData> {
         return None;
     }
 
+    // Ids end up in API URL paths: accept plain numeric ids only.
     let album_id = match &item["id"] {
-        Value::String(id) if !id.is_empty() => id.clone(),
+        Value::String(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => id.clone(),
         Value::Number(id) => id.as_u64()?.to_string(),
         _ => return None,
     };
@@ -183,6 +184,17 @@ mod tests {
         assert_eq!(albums[0].artist, "Artist B");
         assert_eq!(albums[0].release_date, "2026-11-20");
         assert_eq!(albums[1].album_id, "10");
+    }
+
+    #[test]
+    fn rejects_album_ids_that_are_not_plain_numbers() {
+        let album = |id: Value| json!({"id": id, "type": "album", "data": {"ALB_TITLE": "X"}});
+        assert!(parse_album(&album(json!("302127/../../user/me"))).is_none());
+        assert!(parse_album(&album(json!("12?x=1"))).is_none());
+        assert_eq!(
+            parse_album(&album(json!("302127"))).unwrap().album_id,
+            "302127"
+        );
     }
 
     #[test]

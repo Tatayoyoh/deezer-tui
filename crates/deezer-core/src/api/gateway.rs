@@ -1458,13 +1458,14 @@ impl DeezerClient {
         let jwt = self.ensure_jwt(force_new_jwt).await?;
         let body = json!({ "query": query });
 
-        let resp = self
-            .http
-            .post(PIPE_GRAPHQL_URL)
-            .bearer_auth(&jwt)
+        let mut request = self.http.post(PIPE_GRAPHQL_URL).bearer_auth(&jwt);
+        if self.profile_auth.is_some() {
             // Gateway ARL/sid cookies can conflict with a profile-scoped JWT
-            // and make Pipe return an empty HTTP 400. Pipe uses Bearer auth.
-            .header(reqwest::header::COOKIE, "")
+            // and make Pipe return an empty HTTP 400. An explicit Cookie
+            // header stops reqwest from adding the jar's cookies.
+            request = request.header(reqwest::header::COOKIE, "");
+        }
+        let resp = request
             .json(&body)
             .send()
             .await
@@ -1475,10 +1476,6 @@ impl DeezerClient {
             .text()
             .await
             .map_err(|e| DeezerError::Http(e.to_string()))?;
-        let _ = std::fs::write(
-            "/tmp/deezer-graphql-debug.txt",
-            format!("status={status}\n{raw_text}"),
-        );
         // A rejected token can come back as a bare 401/403 with no GraphQL
         // error envelope, so check the status before parsing.
         if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -1513,11 +1510,6 @@ impl DeezerClient {
         let query = r#"{ me { flowConfigs { moods { edges { node { id title } } } } } }"#;
 
         let data = self.graphql_call(query).await?;
-        // Temporary diagnostic dump: full GraphQL response written to /tmp.
-        let _ = std::fs::write(
-            "/tmp/deezer-moods-debug.json",
-            serde_json::to_string_pretty(&data).unwrap_or_default(),
-        );
         let mut moods = Vec::new();
         if let Some(edges) = data
             .pointer("/me/flowConfigs/moods/edges")

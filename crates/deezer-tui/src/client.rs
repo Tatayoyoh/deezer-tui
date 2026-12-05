@@ -883,6 +883,7 @@ pub struct ViewState {
     pub login_loading: bool,
     pub family_profiles: Vec<deezer_core::api::models::FamilyProfile>,
     pub family_profile_selected: usize,
+    pub family_profile_retry: bool,
     pub user_name: Option<String>,
     pub is_offline: bool,
 
@@ -1078,6 +1079,7 @@ impl ViewState {
             login_loading: snap.login_loading,
             family_profiles: snap.family_profiles.clone(),
             family_profile_selected: 0,
+            family_profile_retry: snap.family_profile_retry,
             user_name: snap.user_name.clone(),
             is_offline: snap.is_offline,
             vim_keys: Config::load().vim_keys,
@@ -1510,6 +1512,7 @@ impl ViewState {
         self.family_profile_selected = self
             .family_profile_selected
             .min(self.family_profiles.len().saturating_sub(1));
+        self.family_profile_retry = snap.family_profile_retry;
         self.user_name = snap.user_name;
         self.is_offline = snap.is_offline;
 
@@ -2572,7 +2575,7 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        if key.code == KeyCode::Char('p') && self.view.login_error.is_some() {
+        if key.code == KeyCode::Char('p') && self.view.family_profile_retry {
             self.view.login_loading = true;
             return KeyAction::SendCommand(Command::ChooseFamilyProfile);
         }
@@ -3421,8 +3424,6 @@ impl Client {
         }
     }
 
-    /// Toggle favorite for the currently focused track in any list/overlay, or
-    /// fall back to toggling the currently playing track.
     /// Start a mix inspired by the playing track, if any.
     fn start_mix_from_playing(&mut self) -> KeyAction {
         match self.view.current_track {
@@ -3433,6 +3434,8 @@ impl Client {
         }
     }
 
+    /// Toggle favorite for the currently focused track in any list/overlay, or
+    /// fall back to toggling the currently playing track.
     fn toggle_like_focused_or_playing(&mut self) -> KeyAction {
         // 1. If an overlay with tracks is open:
         if let Some(ref overlay) = self.view.overlay {
@@ -3759,6 +3762,21 @@ impl Client {
         if self.view.active_tab == ActiveTab::Downloads {
             if let Some(target) = self.offline_popup_target() {
                 self.view.popup = Some(PopupMenu::remove_offline_only(target));
+            }
+            return;
+        }
+
+        if self.view.active_tab == ActiveTab::Explore
+            && self.view.explore_category == ExploreCategory::Discovery
+        {
+            if let Some(album) = self.view.new_releases.get(self.view.new_releases_selected) {
+                let is_fav = self.view.is_album_favorite(&album.album_id);
+                self.view.popup = Some(PopupMenu::for_album(
+                    album.album_id.clone(),
+                    album.title.clone(),
+                    album.artist.clone(),
+                    is_fav,
+                ));
             }
             return;
         }
@@ -5841,10 +5859,10 @@ fn handle_family_profile_key(view: &mut ViewState, key: KeyEvent) -> KeyAction {
         return KeyAction::Continue;
     }
     match key.code {
-        KeyCode::Up => {
+        code if view.is_nav_up(code) => {
             view.family_profile_selected = view.family_profile_selected.saturating_sub(1)
         }
-        KeyCode::Down => {
+        code if view.is_nav_down(code) => {
             view.family_profile_selected =
                 (view.family_profile_selected + 1).min(view.family_profiles.len() - 1)
         }
@@ -5896,6 +5914,31 @@ mod tests {
             handle_family_profile_key(&mut view, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             KeyAction::SendCommand(Command::Logout)
         ));
+    }
+
+    #[test]
+    fn family_picker_follows_vim_keys_setting() {
+        let profile = |id: u64| deezer_core::api::models::FamilyProfile {
+            user_id: id,
+            name: format!("Profile {id}"),
+        };
+        let snap = DaemonSnapshot {
+            family_profiles: vec![profile(10), profile(20)],
+            ..DaemonSnapshot::default()
+        };
+        let mut view = ViewState::from_snapshot(&snap);
+        let j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        view.vim_keys = false;
+        handle_family_profile_key(&mut view, j);
+        assert_eq!(view.family_profile_selected, 0);
+        view.vim_keys = true;
+        handle_family_profile_key(&mut view, j);
+        assert_eq!(view.family_profile_selected, 1);
+        handle_family_profile_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+        );
+        assert_eq!(view.family_profile_selected, 0);
     }
 
     #[tokio::test]
