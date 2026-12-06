@@ -660,14 +660,14 @@ impl DeezerClient {
     pub async fn add_favorite_album(&self, album_id: &str) -> Result<(), DeezerError> {
         let id = parse_id(album_id);
         let params = json!({ "ALB_ID": id });
-        self.gw_call_void("favorite_album.add", params).await
+        self.gw_call_void("album.addFavorite", params).await
     }
 
     /// Remove an album from the user's favorites.
     pub async fn remove_favorite_album(&self, album_id: &str) -> Result<(), DeezerError> {
         let id = parse_id(album_id);
         let params = json!({ "ALB_ID": id });
-        self.gw_call_void("favorite_album.remove", params).await
+        self.gw_call_void("album.deleteFavorite", params).await
     }
 
     /// Add tracks to a playlist.
