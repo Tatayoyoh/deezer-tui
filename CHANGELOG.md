@@ -11,9 +11,14 @@ All notable changes to this project will be documented in this file.
 - `m Mix` in the player bar (or `m`, also in album / playlist / queue views): mix inspired by the focused track, or the playing one when no track is focused
 - HTTP and SOCKS5 proxies, through the `HTTPS_PROXY` or `ALL_PROXY` environment variable
 
+### Changed
+- `f` always starts Flow, also from album, artist, playlist, genre and queue views
+- Likes: `l` for the focused track, album or artist (search, artist and category pages), `L` for the playing track, `Ctrl+L` for the album or artist whose page is open; ♥ marks favorite albums and artists
+
 ### Fixed
 - Config file holding your login is now readable only by you
 - No more debug files with your account data left in `/tmp`
+- Adding or removing an album from favorites no longer fails with an API error
 - Logging out or changing profile stops offline downloads in progress, without leaving their files on disk
 - Albums and playlists saved offline no longer list tracks whose download failed
 - Downloaded music no longer disappears from Downloads after a crash
