@@ -134,7 +134,7 @@ fn draw_artist_info(
     if !vim_keys {
         lines.push(Line::from(vec![
             Span::styled("l", Theme::shortcut_key()),
-            Span::styled(s.hint_favorite, Theme::dim()),
+            Span::styled(s.hint_favorite_selection, Theme::dim()),
         ]));
     }
     lines.push(Line::from(vec![
@@ -438,9 +438,13 @@ fn draw_album_list(
         .iter()
         .enumerate()
         .map(|(i, album)| {
+            let mut title = vec![Span::styled(album.title.as_str(), Theme::text())];
+            if view.is_album_favorite(&album.album_id) {
+                title.push(Span::styled(" ♥", heart_style()));
+            }
             let mut cells = vec![
                 Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
-                Cell::from(Span::styled(&album.title, Theme::text())),
+                Cell::from(Line::from(title)),
             ];
             if show_type {
                 cells.push(Cell::from(Span::styled(
@@ -522,9 +526,13 @@ fn draw_similar_artists(
         .iter()
         .enumerate()
         .map(|(i, artist)| {
+            let mut name = vec![Span::styled(artist.name.as_str(), Theme::text())];
+            if view.is_artist_favorite(&artist.artist_id) {
+                name.push(Span::styled(" ♥", heart_style()));
+            }
             Row::new(vec![
                 Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
-                Cell::from(Span::styled(&artist.name, Theme::text())),
+                Cell::from(Line::from(name)),
                 Cell::from(Span::styled(format_fans(artist.nb_fan), Theme::dim())),
             ])
         })

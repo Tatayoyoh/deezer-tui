@@ -287,7 +287,7 @@ fn draw_album_metadata(
     if !hints.vim_keys {
         lines.push(Line::from(vec![
             Span::styled("l", Theme::shortcut_key()),
-            Span::styled(s.hint_favorite, Theme::dim()),
+            Span::styled(s.hint_favorite_selection, Theme::dim()),
         ]));
     }
     lines.push(Line::from(vec![

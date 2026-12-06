@@ -1757,7 +1757,8 @@ fn draw_playlist_detail(frame: &mut Frame, view: &ViewState, selected: usize, is
         if !view.vim_keys {
             hint_spans.extend([
                 Span::styled("l", Theme::shortcut_key()),
-                Span::styled(s.hint_favorite, Theme::dim()),
+                Span::styled(s.hint_favorite_selection, Theme::dim()),
+                Span::raw("  "),
             ]);
         }
         hint_spans.extend([
@@ -1902,7 +1903,8 @@ fn draw_waiting_list(frame: &mut Frame, view: &ViewState, selected: usize) {
     if !view.vim_keys {
         hints.extend([
             Span::styled("l", Theme::shortcut_key()),
-            Span::styled(s.hint_favorite, Theme::dim()),
+            Span::styled(s.hint_favorite_selection, Theme::dim()),
+            Span::raw("  "),
         ]);
     }
     hints.extend([

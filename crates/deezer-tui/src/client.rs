@@ -3666,21 +3666,34 @@ impl Client {
         {
             match self.view.active_tab {
                 ActiveTab::Search => {
-                    if matches!(
-                        self.view.search_category,
-                        SearchCategory::Track | SearchCategory::All
-                    ) {
-                        if let Some(item) = self.view.search_display.get(self.view.search_selected)
-                        {
-                            if let Some(track) = item
+                    // A track row also carries its album and artist ids: go
+                    // by the row's kind.
+                    let target = self
+                        .view
+                        .search_display
+                        .get(self.view.search_selected)
+                        .and_then(|item| match item.kind() {
+                            ItemKind::Track => item
                                 .track
                                 .as_ref()
-                                .filter(|_| item.kind() == ItemKind::Track)
-                            {
-                                let track_id = track.track_id.clone();
-                                return self.toggle_track_favorite(&track_id);
+                                .map(|t| (ItemKind::Track, t.track_id.clone())),
+                            ItemKind::Album => {
+                                item.album_id.clone().map(|id| (ItemKind::Album, id))
                             }
+                            ItemKind::Artist => {
+                                item.artist_id.clone().map(|id| (ItemKind::Artist, id))
+                            }
+                            _ => None,
+                        });
+                    match target {
+                        Some((ItemKind::Track, id)) => return self.toggle_track_favorite(&id),
+                        Some((ItemKind::Album, id)) => {
+                            return KeyAction::SendCommand(self.album_favorite_cmd(&id))
                         }
+                        Some((_, id)) => {
+                            return KeyAction::SendCommand(self.artist_favorite_cmd(&id))
+                        }
+                        None => {}
                     }
                 }
                 ActiveTab::Favorites => match self.view.favorites_category {
@@ -6179,6 +6192,7 @@ mod tests {
             screen: Screen::Main,
             ..DaemonSnapshot::default()
         });
+        client.view.vim_keys = false; // l likes, it does not move right
         client.view.current_track = Some(test_track("9"));
         client.view.queue = vec![test_track("9"), test_track("5")];
         client.view.overlay = Some(Overlay::WaitingList { selected: 1 });
@@ -6237,6 +6251,75 @@ mod tests {
             client.handle_key(ctrl_l),
             KeyAction::SendCommand(Command::RemoveFavoriteAlbum { album_id }) if album_id == "77"
         ));
+    }
+
+    #[tokio::test]
+    async fn albums_and_artists_are_liked_and_marked_in_search_and_on_artist_pages() {
+        let album = DisplayItem::from_album(&AlbumData {
+            album_id: "a1".into(),
+            title: "Record".into(),
+            artist: "Band".into(),
+            nb_tracks: 1,
+            release_date: String::new(),
+            nb_fan: 0,
+        });
+        let artist = DisplayItem::from_artist(
+            &serde_json::from_value(serde_json::json!({"ART_ID": "r1", "ART_NAME": "Band"}))
+                .unwrap(),
+        );
+        let mut track = DisplayItem::from_track(&test_track("t1"));
+        track.album_id = Some("a1".into());
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            search_display: vec![track, album, artist],
+            ..DaemonSnapshot::default()
+        });
+        client.view.vim_keys = false;
+        let l = || KeyEvent::from(KeyCode::Char('l'));
+
+        // A track row likes the track, not the album it also points to.
+        assert!(matches!(
+            client.handle_key(l()),
+            KeyAction::SendCommand(Command::AddFavorite { track_id }) if track_id == "t1"
+        ));
+        client.view.search_selected = 1;
+        assert!(matches!(
+            client.handle_key(l()),
+            KeyAction::SendCommand(Command::AddFavoriteAlbum { album_id }) if album_id == "a1"
+        ));
+        client.view.search_selected = 2;
+        assert!(matches!(
+            client.handle_key(l()),
+            KeyAction::SendCommand(Command::AddFavoriteArtist { artist_id }) if artist_id == "r1"
+        ));
+        // Search marks a favorite album like a favorite track (the first l
+        // above already marked the track: start over).
+        client.view.favorite_track_ids.clear();
+        assert!(!drawn_text(&mut client).contains('♥'));
+        client.view.favorite_album_ids = vec!["a1".into()];
+        assert!(drawn_text(&mut client).contains('♥'));
+
+        // Artist page: ♥ after a favorite album's title.
+        client.view.artist_detail = Some(ArtistDetail {
+            artist_id: "r1".into(),
+            name: "Band".into(),
+            nb_fan: 0,
+            picture_url: String::new(),
+            top_tracks: Vec::new(),
+            albums: vec![deezer_core::api::models::ArtistAlbumEntry {
+                album_id: "a1".into(),
+                title: "Record".into(),
+                release_date: String::new(),
+                fans: 0,
+                record_type: "album".into(),
+                cover_url: String::new(),
+            }],
+            similar_artists: Vec::new(),
+        });
+        client.view.artist_detail_sub_tab = ArtistSubTab::Albums;
+        client.view.overlay = Some(Overlay::ArtistDetail);
+        assert!(drawn_text(&mut client).contains("Record ♥"));
     }
 
     fn drawn_text(client: &mut Client) -> String {

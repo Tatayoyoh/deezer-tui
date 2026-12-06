@@ -180,10 +180,22 @@ fn draw_results_table(frame: &mut Frame, view: &mut ViewState, area: Rect) {
                 .track
                 .as_ref()
                 .is_some_and(|t| view.is_playing_track(&t.track_id));
-            let is_fav = item
-                .track
-                .as_ref()
-                .is_some_and(|t| view.is_track_favorite(&t.track_id));
+            // A track row also carries its album and artist ids: go by kind.
+            let is_fav = match item.kind() {
+                ItemKind::Track => item
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| view.is_track_favorite(&t.track_id)),
+                ItemKind::Album => item
+                    .album_id
+                    .as_ref()
+                    .is_some_and(|id| view.is_album_favorite(id)),
+                ItemKind::Artist => item
+                    .artist_id
+                    .as_ref()
+                    .is_some_and(|id| view.is_artist_favorite(id)),
+                _ => false,
+            };
             Row::new(vec![
                 Cell::from(track_status(
                     i == view.search_selected,
