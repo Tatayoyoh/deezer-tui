@@ -51,7 +51,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ✅ CLI controls & status line integration (`--status`, `--json`, `--volume`, etc.) for tmux, Waybar, Polybar, and scripts<br>
 ✅ Shell completions generator for Bash, Zsh, and Fish (`--completions <shell>`)<br>
 ✅ Dynamic terminal window/tab title<br>
-✅ 10-band biquad Equalizer
+✅ 10-band biquad Equalizer<br>
 ✅ HTTP and SOCKS5 proxies (`HTTPS_PROXY`, `ALL_PROXY`)<br>
 
 ## Useful shortcuts
