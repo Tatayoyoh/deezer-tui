@@ -2588,10 +2588,10 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        // Ctrl+L: toggle favorite / like for focused track or playing track
+        // Ctrl+L: toggle favorite / like for the playing track, from any view
         if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
             if self.view.screen == Screen::Main {
-                return self.toggle_like_focused_or_playing();
+                return self.toggle_like_playing();
             }
             return KeyAction::Continue;
         }
@@ -3077,8 +3077,9 @@ impl Client {
             // Mix inspired by the playing track
             KeyCode::Char('m') => self.start_mix_focused_or_playing(),
 
-            // Toggle favorite / like for focused track or playing track
-            KeyCode::Char('L') | KeyCode::Char('l') => self.toggle_like_focused_or_playing(),
+            // Like: l the focused track, L the playing one
+            KeyCode::Char('l') => self.toggle_like_focused(),
+            KeyCode::Char('L') => self.toggle_like_playing(),
 
             // Player controls
             KeyCode::Char(' ') => KeyAction::SendCommand(Command::TogglePause),
@@ -3554,9 +3555,20 @@ impl Client {
             .filter(|_| item.kind() == ItemKind::Track)
     }
 
-    /// Toggle favorite for the currently focused track in any list/overlay, or
-    /// fall back to toggling the currently playing track.
-    fn toggle_like_focused_or_playing(&mut self) -> KeyAction {
+    /// Toggle the playing track's favorite (`L`, `Ctrl+L`).
+    fn toggle_like_playing(&mut self) -> KeyAction {
+        match self.view.current_track.as_ref() {
+            Some(track) => {
+                let track_id = track.track_id.clone();
+                self.toggle_track_favorite(&track_id)
+            }
+            None => KeyAction::Continue,
+        }
+    }
+
+    /// Toggle the focused item's favorite (`l`): a track, or an artist or
+    /// album in Favorites. Nothing when no such row is focused.
+    fn toggle_like_focused(&mut self) -> KeyAction {
         // 1. If an overlay with tracks is open:
         if let Some(ref overlay) = self.view.overlay {
             match overlay {
@@ -3706,12 +3718,6 @@ impl Client {
                 },
                 _ => {}
             }
-        }
-
-        // 3. Fallback: toggle currently playing track
-        if let Some(ref track) = self.view.current_track {
-            let track_id = track.track_id.clone();
-            return self.toggle_track_favorite(&track_id);
         }
 
         KeyAction::Continue
@@ -4008,9 +4014,9 @@ impl Client {
             }
             return KeyAction::Continue;
         }
-        // L / l: toggle favorite for focused track
-        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
-        {
+        // l: toggle favorite for focused track (L, the playing one, is a
+        // player control)
+        if key.code == KeyCode::Char('l') && !self.view.vim_keys {
             if let Some(ref detail) = self.view.album_detail {
                 if let Some(track) = detail.tracks.get(self.view.album_detail_selected) {
                     let track_id = track.track_id.clone();
@@ -4116,9 +4122,9 @@ impl Client {
             }
             return KeyAction::Continue;
         }
-        // L / l: toggle favorite for focused track or artist
-        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
-        {
+        // l: toggle favorite for focused track or artist (L, the playing
+        // track, is a player control)
+        if key.code == KeyCode::Char('l') && !self.view.vim_keys {
             if self.view.artist_detail_sub_tab == ArtistSubTab::TopTracks {
                 if let Some(ref detail) = self.view.artist_detail {
                     if let Some(track) = detail.top_tracks.get(self.view.artist_detail_selected) {
@@ -4381,9 +4387,9 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        // L / l: toggle favorite for focused track
-        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
-        {
+        // l: toggle favorite for focused track (L, the playing one, is a
+        // player control)
+        if key.code == KeyCode::Char('l') && !self.view.vim_keys {
             if let Some((_, track)) = focused.as_ref() {
                 let track_id = track.track_id.clone();
                 return self.toggle_track_favorite(&track_id);
@@ -4525,9 +4531,10 @@ impl Client {
             })
             .unwrap_or(0);
 
-        // L / l: toggle favorite for focused track
-        if (key.code == KeyCode::Char('L')
-            || (key.code == KeyCode::Char('l') && !self.view.vim_keys))
+        // l: toggle favorite for focused track (L, the playing one, is a
+        // player control)
+        if key.code == KeyCode::Char('l')
+            && !self.view.vim_keys
             && sub_tab == GenreDetailSubTab::Tracks
         {
             if let Some(ref detail) = self.view.genre_detail {
@@ -4702,9 +4709,7 @@ impl Client {
                 KeyAction::Continue
             }
             // Toggle favorite
-            KeyCode::Char('L') | KeyCode::Char('l')
-                if key.code == KeyCode::Char('L') || !self.view.vim_keys =>
-            {
+            KeyCode::Char('l') if !self.view.vim_keys => {
                 if let Some(track) = self.view.queue.get(selected) {
                     let track_id = track.track_id.clone();
                     return self.toggle_track_favorite(&track_id);
@@ -6153,7 +6158,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn f_starts_flow_in_detail_views_and_l_likes_the_focused_track() {
+    async fn f_starts_flow_and_l_or_shift_l_like_the_focused_or_playing_track() {
         let mut client = test_client(&DaemonSnapshot {
             screen: Screen::Main,
             ..DaemonSnapshot::default()
@@ -6165,10 +6170,30 @@ mod tests {
             client.handle_key(KeyEvent::from(KeyCode::Char('f'))),
             KeyAction::SendCommand(Command::StartFlow)
         ));
-        assert!(!client.view.is_track_favorite("5"));
+        let liked = |action: KeyAction| match action {
+            KeyAction::SendCommand(Command::AddFavorite { track_id }) => Some(track_id),
+            _ => None,
+        };
+        // l: the focused track; L and Ctrl+L: the playing one, also in a
+        // detail view.
+        assert_eq!(
+            liked(client.handle_key(KeyEvent::from(KeyCode::Char('l')))).as_deref(),
+            Some("5")
+        );
+        assert_eq!(
+            liked(client.handle_key(KeyEvent::from(KeyCode::Char('L')))).as_deref(),
+            Some("9")
+        );
+        client.view.favorite_track_ids.clear();
+        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        assert_eq!(liked(client.handle_key(ctrl_l)).as_deref(), Some("9"));
+
+        // On the main screen with nothing focused, l does nothing.
+        client.view.overlay = None;
+        client.view.favorite_track_ids.clear();
         assert!(matches!(
-            client.handle_key(KeyEvent::from(KeyCode::Char('L'))),
-            KeyAction::SendCommand(Command::AddFavorite { track_id }) if track_id == "5"
+            client.handle_key(KeyEvent::from(KeyCode::Char('l'))),
+            KeyAction::Continue
         ));
     }
 

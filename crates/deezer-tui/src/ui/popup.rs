@@ -684,7 +684,7 @@ fn draw_track_info(frame: &mut Frame, view: &ViewState, popup: &PopupMenu) {
 fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usize {
     let s = t();
     // (Option<key>, label) — None key = section header
-    let shortcuts: Vec<(Option<&str>, &str)> = vec![
+    let mut shortcuts: Vec<(Option<&str>, &str)> = vec![
         // Navigation
         (None, s.help_section_navigation),
         (Some("Tab / Shift+Tab"), s.help_switch_tabs),
@@ -718,14 +718,8 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         (Some("Ctrl+←"), s.help_seek_backward),
         (Some("s"), s.help_toggle_shuffle),
         (Some("r"), s.help_cycle_repeat),
-        (
-            Some(if view.vim_keys {
-                "L or Ctrl+L"
-            } else {
-                "l, L or Ctrl+L"
-            }),
-            s.help_like_track,
-        ),
+        (Some("l"), s.help_like_focused),
+        (Some("L or Ctrl+L"), s.help_like_playing),
         (Some("+/-"), s.help_volume),
         // Menus
         (None, s.help_section_menus),
@@ -746,6 +740,10 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         (Some("Ctrl+Q"), s.help_quit),
         (Some("Ctrl+Z"), s.help_detach),
     ];
+    // Vim keys turn l into "right": the focused track is liked from its `x` menu.
+    if view.vim_keys {
+        shortcuts.retain(|(_, desc)| *desc != s.help_like_focused);
+    }
 
     let area = frame.area();
     let ideal_height = shortcuts.len() as u16 + 4;

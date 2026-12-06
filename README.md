@@ -61,6 +61,7 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 * background mode [`ctrl+z`]
 * Deezer Flow [`f`]
 * Mix inspired by the focused track, or the playing one [`m`]
+* Like the focused track [`l`], the playing track [`L`] or [`ctrl+l`]
 * Element context menu : focused element [`x`], playing track [`ctrl+space`]
 * Equalizer [`e`]
 * Focused track's album page [`a`]
