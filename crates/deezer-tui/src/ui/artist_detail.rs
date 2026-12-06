@@ -11,7 +11,7 @@ use crate::client::{ClickTarget, RowsKind, ViewState};
 use crate::i18n::t;
 use crate::theme::Theme;
 use crate::ui::common;
-use crate::ui::common::{shortcut_hint, track_status, STATUS_WIDTH};
+use crate::ui::common::{heart_style, shortcut_hint, track_status, STATUS_WIDTH};
 
 /// Draw the artist detail overlay (replaces the content area).
 pub fn draw(frame: &mut Frame, view: &mut ViewState, area: Rect, as_background: bool) {
@@ -108,7 +108,8 @@ fn draw_artist_info(
     // Artist metadata with scrollbar
     let meta_area = chunks[2];
     let scroll = view.artist_detail_left_scroll;
-    let content_lines = artist_metadata_line_count();
+    let vim_keys = view.vim_keys;
+    let content_lines = artist_metadata_line_count(vim_keys);
     let visible_lines = meta_area.height;
 
     let label_style = Style::default().fg(Theme::text_dim_color());
@@ -117,10 +118,11 @@ fn draw_artist_info(
         .fg(Theme::primary())
         .add_modifier(Modifier::BOLD);
 
-    let mut lines = vec![
-        Line::from(Span::styled(&detail.name, title_style)),
-        Line::from(""),
-    ];
+    let mut name = vec![Span::styled(&detail.name, title_style)];
+    if view.is_artist_favorite(&detail.artist_id) {
+        name.push(Span::styled(" ♥", heart_style()));
+    }
+    let mut lines = vec![Line::from(name), Line::from("")];
     lines.push(Line::from(vec![
         Span::styled(s.fans_label, label_style),
         Span::styled(format_fans(detail.nb_fan), value_style),
@@ -129,6 +131,16 @@ fn draw_artist_info(
     lines.push(shortcut_hint(s.esc_back));
     lines.push(shortcut_hint(s.enter_play_track));
     lines.push(shortcut_hint("←/→  Switch tab"));
+    if !vim_keys {
+        lines.push(Line::from(vec![
+            Span::styled("l", Theme::shortcut_key()),
+            Span::styled(s.hint_favorite, Theme::dim()),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        Span::styled("Ctrl+L", Theme::shortcut_key()),
+        Span::styled(s.hint_favorite_artist, Theme::dim()),
+    ]));
 
     view.artist_detail_left_scrollable = content_lines > visible_lines;
 
@@ -168,8 +180,14 @@ fn draw_artist_info(
 }
 
 /// Estimate number of lines rendered by artist metadata.
-fn artist_metadata_line_count() -> u16 {
-    7 // name + blank + fans + blank + esc_back + enter_play + switch_tab
+fn artist_metadata_line_count(vim_keys: bool) -> u16 {
+    // name + blank + fans + blank + esc_back + enter_play + switch_tab
+    // + like_artist, + like_focused without vim keys
+    if vim_keys {
+        8
+    } else {
+        9
+    }
 }
 
 /// Draw a placeholder artist image using Unicode block characters.

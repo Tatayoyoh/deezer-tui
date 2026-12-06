@@ -1622,12 +1622,12 @@ impl ViewState {
     }
 
     /// Check if an artist is in the user's favorites.
-    fn is_artist_favorite(&self, artist_id: &str) -> bool {
+    pub fn is_artist_favorite(&self, artist_id: &str) -> bool {
         self.favorite_artist_ids.iter().any(|id| id == artist_id)
     }
 
     /// Check if an album is in the user's favorites.
-    fn is_album_favorite(&self, album_id: &str) -> bool {
+    pub fn is_album_favorite(&self, album_id: &str) -> bool {
         self.favorite_album_ids.iter().any(|id| id == album_id)
     }
 
@@ -2588,10 +2588,10 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        // Ctrl+L: toggle favorite / like for the playing track, from any view
+        // Ctrl+L: toggle favorite for the album or artist of the open page
         if key.code == KeyCode::Char('l') && key.modifiers.contains(KeyModifiers::CONTROL) {
             if self.view.screen == Screen::Main {
-                return self.toggle_like_playing();
+                return self.toggle_like_open_page();
             }
             return KeyAction::Continue;
         }
@@ -3566,6 +3566,45 @@ impl Client {
         }
     }
 
+    /// Toggle the favorite of the album or artist whose page is open
+    /// (`Ctrl+L`). Nothing on other views.
+    fn toggle_like_open_page(&self) -> KeyAction {
+        let cmd = match self.view.overlay {
+            Some(Overlay::AlbumDetail { .. }) => self
+                .view
+                .album_detail
+                .as_ref()
+                .map(|d| self.album_favorite_cmd(&d.album_id)),
+            Some(Overlay::ArtistDetail) => self
+                .view
+                .artist_detail
+                .as_ref()
+                .map(|d| self.artist_favorite_cmd(&d.artist_id)),
+            _ => None,
+        };
+        cmd.map_or(KeyAction::Continue, KeyAction::SendCommand)
+    }
+
+    /// Add the album to favorites, or remove it if it is one.
+    fn album_favorite_cmd(&self, album_id: &str) -> Command {
+        let album_id = album_id.to_owned();
+        if self.view.is_album_favorite(&album_id) {
+            Command::RemoveFavoriteAlbum { album_id }
+        } else {
+            Command::AddFavoriteAlbum { album_id }
+        }
+    }
+
+    /// Add the artist to favorites, or remove them if they are one.
+    fn artist_favorite_cmd(&self, artist_id: &str) -> Command {
+        let artist_id = artist_id.to_owned();
+        if self.view.is_artist_favorite(&artist_id) {
+            Command::RemoveFavoriteArtist { artist_id }
+        } else {
+            Command::AddFavoriteArtist { artist_id }
+        }
+    }
+
     /// Toggle the focused item's favorite (`l`): a track, or an artist or
     /// album in Favorites. Nothing when no such row is focused.
     fn toggle_like_focused(&mut self) -> KeyAction {
@@ -3679,17 +3718,7 @@ impl Client {
                             .get(self.view.favorites_selected)
                         {
                             if let Some(ref artist_id) = item.artist_id {
-                                let is_fav = self.view.is_artist_favorite(artist_id);
-                                let cmd = if is_fav {
-                                    Command::RemoveFavoriteArtist {
-                                        artist_id: artist_id.clone(),
-                                    }
-                                } else {
-                                    Command::AddFavoriteArtist {
-                                        artist_id: artist_id.clone(),
-                                    }
-                                };
-                                return KeyAction::SendCommand(cmd);
+                                return KeyAction::SendCommand(self.artist_favorite_cmd(artist_id));
                             }
                         }
                     }
@@ -3700,17 +3729,7 @@ impl Client {
                             .get(self.view.favorites_selected)
                         {
                             if let Some(ref album_id) = item.album_id {
-                                let is_fav = self.view.is_album_favorite(album_id);
-                                let cmd = if is_fav {
-                                    Command::RemoveFavoriteAlbum {
-                                        album_id: album_id.clone(),
-                                    }
-                                } else {
-                                    Command::AddFavoriteAlbum {
-                                        album_id: album_id.clone(),
-                                    }
-                                };
-                                return KeyAction::SendCommand(cmd);
+                                return KeyAction::SendCommand(self.album_favorite_cmd(album_id));
                             }
                         }
                     }
@@ -4122,8 +4141,8 @@ impl Client {
             }
             return KeyAction::Continue;
         }
-        // l: toggle favorite for focused track or artist (L, the playing
-        // track, is a player control)
+        // l: toggle favorite for the focused track, album or similar artist
+        // (L, the playing track, is a player control)
         if key.code == KeyCode::Char('l') && !self.view.vim_keys {
             if self.view.artist_detail_sub_tab == ArtistSubTab::TopTracks {
                 if let Some(ref detail) = self.view.artist_detail {
@@ -4132,23 +4151,20 @@ impl Client {
                         return self.toggle_track_favorite(&track_id);
                     }
                 }
-            } else if self.view.artist_detail_sub_tab == ArtistSubTab::Similar {
-                if let Some(ref detail) = self.view.artist_detail {
-                    if let Some(artist) =
-                        detail.similar_artists.get(self.view.artist_detail_selected)
-                    {
-                        let is_fav = self.view.is_artist_favorite(&artist.artist_id);
-                        let cmd = if is_fav {
-                            Command::RemoveFavoriteArtist {
-                                artist_id: artist.artist_id.clone(),
-                            }
-                        } else {
-                            Command::AddFavoriteArtist {
-                                artist_id: artist.artist_id.clone(),
-                            }
-                        };
-                        return KeyAction::SendCommand(cmd);
-                    }
+            } else if let Some(ref detail) = self.view.artist_detail {
+                let selected = self.view.artist_detail_selected;
+                let cmd = match self.view.artist_detail_sub_tab {
+                    ArtistSubTab::Similar => detail
+                        .similar_artists
+                        .get(selected)
+                        .map(|a| self.artist_favorite_cmd(&a.artist_id)),
+                    tab => detail
+                        .albums_for_tab(tab)
+                        .get(selected)
+                        .map(|a| self.album_favorite_cmd(&a.album_id)),
+                };
+                if let Some(cmd) = cmd {
+                    return KeyAction::SendCommand(cmd);
                 }
             }
             return KeyAction::Continue;
@@ -6158,7 +6174,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn f_starts_flow_and_l_or_shift_l_like_the_focused_or_playing_track() {
+    async fn like_keys_target_the_focused_track_the_playing_one_or_the_open_page() {
         let mut client = test_client(&DaemonSnapshot {
             screen: Screen::Main,
             ..DaemonSnapshot::default()
@@ -6174,8 +6190,8 @@ mod tests {
             KeyAction::SendCommand(Command::AddFavorite { track_id }) => Some(track_id),
             _ => None,
         };
-        // l: the focused track; L and Ctrl+L: the playing one, also in a
-        // detail view.
+        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        // l: the focused track; L: the playing one, also in a detail view.
         assert_eq!(
             liked(client.handle_key(KeyEvent::from(KeyCode::Char('l')))).as_deref(),
             Some("5")
@@ -6184,9 +6200,8 @@ mod tests {
             liked(client.handle_key(KeyEvent::from(KeyCode::Char('L')))).as_deref(),
             Some("9")
         );
-        client.view.favorite_track_ids.clear();
-        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        assert_eq!(liked(client.handle_key(ctrl_l)).as_deref(), Some("9"));
+        // Ctrl+L is for album and artist pages only.
+        assert!(matches!(client.handle_key(ctrl_l), KeyAction::Continue));
 
         // On the main screen with nothing focused, l does nothing.
         client.view.overlay = None;
@@ -6194,6 +6209,33 @@ mod tests {
         assert!(matches!(
             client.handle_key(KeyEvent::from(KeyCode::Char('l'))),
             KeyAction::Continue
+        ));
+
+        // Album page: Ctrl+L toggles the album, whose ♥ shows by its title.
+        client.view.album_detail = Some(AlbumDetail {
+            album_id: "77".into(),
+            title: "Palace".into(),
+            artist: "Band".into(),
+            nb_tracks: 1,
+            release_date: String::new(),
+            cover_url: String::new(),
+            label: String::new(),
+            tracks: vec![test_track("5")],
+        });
+        client.view.overlay = Some(Overlay::AlbumDetail { from_artist: false });
+        assert!(matches!(
+            client.handle_key(ctrl_l),
+            KeyAction::SendCommand(Command::AddFavoriteAlbum { album_id }) if album_id == "77"
+        ));
+        assert!(!drawn_text(&mut client).contains("Palace ♥"));
+        client.view.favorite_album_ids = vec!["77".into()];
+        assert!(drawn_text(&mut client).contains("Palace ♥"));
+        // The hints sit at the bottom of the scrollable left column.
+        client.view.album_detail_left_scroll = u16::MAX;
+        assert!(drawn_text(&mut client).contains("Ctrl+L"));
+        assert!(matches!(
+            client.handle_key(ctrl_l),
+            KeyAction::SendCommand(Command::RemoveFavoriteAlbum { album_id }) if album_id == "77"
         ));
     }
 

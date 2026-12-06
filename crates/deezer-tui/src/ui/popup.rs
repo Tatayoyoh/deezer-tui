@@ -719,7 +719,8 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         (Some("s"), s.help_toggle_shuffle),
         (Some("r"), s.help_cycle_repeat),
         (Some("l"), s.help_like_focused),
-        (Some("L or Ctrl+L"), s.help_like_playing),
+        (Some("L"), s.help_like_playing),
+        (Some("Ctrl+L"), s.help_like_page),
         (Some("+/-"), s.help_volume),
         // Menus
         (None, s.help_section_menus),
@@ -1753,9 +1754,13 @@ fn draw_playlist_detail(frame: &mut Frame, view: &ViewState, selected: usize, is
         Span::styled(s.hint_play, Theme::dim()),
     ];
     if !is_show {
+        if !view.vim_keys {
+            hint_spans.extend([
+                Span::styled("l", Theme::shortcut_key()),
+                Span::styled(s.hint_favorite, Theme::dim()),
+            ]);
+        }
         hint_spans.extend([
-            Span::styled("L / f", Theme::shortcut_key()),
-            Span::styled(s.hint_favorite, Theme::dim()),
             Span::styled("/", Theme::shortcut_key()),
             Span::styled(s.hint_filter, Theme::dim()),
             Span::styled("o", Theme::shortcut_key()),
@@ -1890,17 +1895,23 @@ fn draw_waiting_list(frame: &mut Frame, view: &ViewState, selected: usize) {
     );
 
     // Footer hints
-    let hints = Line::from(vec![
+    let mut hints = vec![
         Span::styled("d", Theme::shortcut_key()),
         Span::styled(s.hint_remove, Theme::dim()),
-        Span::styled("L / f", Theme::shortcut_key()),
-        Span::styled(s.hint_favorite, Theme::dim()),
+    ];
+    if !view.vim_keys {
+        hints.extend([
+            Span::styled("l", Theme::shortcut_key()),
+            Span::styled(s.hint_favorite, Theme::dim()),
+        ]);
+    }
+    hints.extend([
         Span::styled("x", Theme::shortcut_key()),
         Span::styled(s.hint_menu, Theme::dim()),
         Span::styled("Esc", Theme::shortcut_key()),
         Span::styled(s.hint_close, Theme::dim()),
     ]);
-    let footer = Paragraph::new(hints).alignment(Alignment::Center);
+    let footer = Paragraph::new(Line::from(hints)).alignment(Alignment::Center);
     frame.render_widget(footer, chunks[1]);
 }
 

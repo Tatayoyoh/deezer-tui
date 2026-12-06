@@ -166,14 +166,19 @@ pub fn track_status(
         Span::styled(
             heart,
             if is_favorite {
-                Style::default()
-                    .fg(Color::Rgb(255, 75, 100))
-                    .add_modifier(Modifier::BOLD)
+                heart_style()
             } else {
                 Theme::dim()
             },
         ),
     ])
+}
+
+/// The ♥ of a favorite track, album or artist.
+pub fn heart_style() -> Style {
+    Style::default()
+        .fg(Color::Rgb(255, 75, 100))
+        .add_modifier(Modifier::BOLD)
 }
 
 /// Render a `[key] label` (or bare `key label`) hint string with the key on a

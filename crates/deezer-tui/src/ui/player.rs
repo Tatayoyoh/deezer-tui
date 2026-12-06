@@ -37,12 +37,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
     {
         let is_fav = view.is_track_favorite(&track.track_id);
         let heart_span = if is_fav {
-            Span::styled(
-                "♥",
-                Style::default()
-                    .fg(Color::Rgb(255, 75, 100))
-                    .add_modifier(Modifier::BOLD),
-            )
+            Span::styled("♥", crate::ui::common::heart_style())
         } else {
             Span::styled("♡", Theme::dim())
         };

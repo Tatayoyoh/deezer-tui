@@ -10,7 +10,7 @@ use deezer_core::api::models::AlbumDetail;
 use crate::client::{ClickTarget, RowsKind, ViewState};
 use crate::i18n::t;
 use crate::theme::Theme;
-use crate::ui::common::{shortcut_hint, track_status, STATUS_WIDTH};
+use crate::ui::common::{heart_style, shortcut_hint, track_status, STATUS_WIDTH};
 
 /// Draw the album detail overlay (replaces the content area).
 pub fn draw(frame: &mut Frame, view: &mut ViewState, area: Rect, as_background: bool) {
@@ -113,7 +113,11 @@ fn draw_album_info(
     // Album metadata with scrollbar
     let meta_area = chunks[2];
     let scroll = view.album_detail_left_scroll;
-    let content_lines = album_metadata_line_count(detail);
+    let hints = MetadataHints {
+        favorite: view.is_album_favorite(&detail.album_id),
+        vim_keys: view.vim_keys,
+    };
+    let content_lines = album_metadata_line_count(detail, hints);
     let visible_lines = meta_area.height;
 
     view.album_detail_left_scrollable = content_lines > visible_lines;
@@ -129,7 +133,7 @@ fn draw_album_info(
             width: meta_area.width.saturating_sub(1),
             ..meta_area
         };
-        draw_album_metadata(frame, detail, text_area, scroll);
+        draw_album_metadata(frame, detail, hints, text_area, scroll);
 
         // thumb = 1/4 of track: content_length=4, viewport=1 → ratio 1/4
         let thumb_pos = if max_scroll > 0 {
@@ -147,12 +151,21 @@ fn draw_album_info(
         );
     } else {
         view.album_detail_left_scroll = 0;
-        draw_album_metadata(frame, detail, meta_area, 0);
+        draw_album_metadata(frame, detail, hints, meta_area, 0);
     }
 }
 
 /// Estimate number of lines rendered by album metadata (without wrapping).
-fn album_metadata_line_count(detail: &AlbumDetail) -> u16 {
+/// What the metadata column shows besides the album itself.
+#[derive(Clone, Copy)]
+struct MetadataHints {
+    /// The album is a favorite: ♥ after its title.
+    favorite: bool,
+    /// `l` moves right instead of liking the focused track.
+    vim_keys: bool,
+}
+
+fn album_metadata_line_count(detail: &AlbumDetail, hints: MetadataHints) -> u16 {
     let mut n: u16 = 3; // title + artist + blank
     if !detail.release_date.is_empty() {
         n += 1;
@@ -161,7 +174,10 @@ fn album_metadata_line_count(detail: &AlbumDetail) -> u16 {
     if !detail.label.is_empty() {
         n += 1;
     }
-    n += 4; // blank + esc_back + enter_play + download_hint
+    n += 5; // blank + esc_back + enter_play + like_album + download
+    if !hints.vim_keys {
+        n += 1; // like_track
+    }
     n
 }
 
@@ -222,7 +238,13 @@ fn draw_album_art(frame: &mut Frame, area: Rect) {
 }
 
 /// Draw album metadata (title, artist, date, tracks, label).
-fn draw_album_metadata(frame: &mut Frame, detail: &AlbumDetail, area: Rect, scroll: u16) {
+fn draw_album_metadata(
+    frame: &mut Frame,
+    detail: &AlbumDetail,
+    hints: MetadataHints,
+    area: Rect,
+    scroll: u16,
+) {
     let s = t();
     let label_style = Style::default().fg(Theme::text_dim_color());
     let value_style = Theme::text();
@@ -230,8 +252,12 @@ fn draw_album_metadata(frame: &mut Frame, detail: &AlbumDetail, area: Rect, scro
         .fg(Theme::primary())
         .add_modifier(Modifier::BOLD);
 
+    let mut title = vec![Span::styled(&detail.title, title_style)];
+    if hints.favorite {
+        title.push(Span::styled(" ♥", heart_style()));
+    }
     let mut lines = vec![
-        Line::from(Span::styled(&detail.title, title_style)),
+        Line::from(title),
         Line::from(Span::styled(&detail.artist, value_style)),
         Line::from(""),
     ];
@@ -258,9 +284,15 @@ fn draw_album_metadata(frame: &mut Frame, detail: &AlbumDetail, area: Rect, scro
     lines.push(Line::from(""));
     lines.push(shortcut_hint(s.esc_back));
     lines.push(shortcut_hint(s.enter_play_track));
+    if !hints.vim_keys {
+        lines.push(Line::from(vec![
+            Span::styled("l", Theme::shortcut_key()),
+            Span::styled(s.hint_favorite, Theme::dim()),
+        ]));
+    }
     lines.push(Line::from(vec![
-        Span::styled("L / f", Theme::shortcut_key()),
-        Span::styled(s.hint_favorite, Theme::dim()),
+        Span::styled("Ctrl+L", Theme::shortcut_key()),
+        Span::styled(s.hint_favorite_album, Theme::dim()),
     ]));
     lines.push(Line::from(vec![
         Span::styled("d", Theme::shortcut_key()),
