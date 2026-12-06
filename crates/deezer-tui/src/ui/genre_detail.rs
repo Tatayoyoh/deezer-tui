@@ -134,7 +134,12 @@ fn draw_content(
                     .enumerate()
                     .map(|(i, a)| {
                         Row::new(vec![
-                            Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
+                            Cell::from(track_status(
+                                i == selected,
+                                false,
+                                view.is_album_favorite(&a.album_id),
+                                view.status,
+                            )),
                             Cell::from(Span::styled(a.title.clone(), Theme::text())),
                             Cell::from(Span::styled(a.artist.clone(), Theme::text())),
                             Cell::from(Span::styled(a.release_date.clone(), Theme::dim())),
@@ -142,13 +147,13 @@ fn draw_content(
                     })
                     .collect();
                 let header = vec![
-                    Cell::from(Span::styled("#", Theme::dim())),
+                    Cell::from(Span::raw("")),
                     Cell::from(Span::styled(s.header_album, Theme::dim())),
                     Cell::from(Span::styled(s.header_artist, Theme::dim())),
                     Cell::from(Span::styled(s.discovery_date, Theme::dim())),
                 ];
                 let widths = vec![
-                    Constraint::Length(4),
+                    Constraint::Length(STATUS_WIDTH),
                     Constraint::Fill(3),
                     Constraint::Fill(2),
                     Constraint::Length(s.discovery_date.chars().count().max(10) as u16),
@@ -162,19 +167,24 @@ fn draw_content(
                     .enumerate()
                     .map(|(i, a)| {
                         Row::new(vec![
-                            Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
+                            Cell::from(track_status(
+                                i == selected,
+                                false,
+                                view.is_album_favorite(&a.album_id),
+                                view.status,
+                            )),
                             Cell::from(Span::styled(a.title.clone(), Theme::text())),
                             Cell::from(Span::styled(a.artist.clone(), Theme::text())),
                         ])
                     })
                     .collect();
                 let header = vec![
-                    Cell::from(Span::styled("#", Theme::dim())),
+                    Cell::from(Span::raw("")),
                     Cell::from(Span::styled(s.header_album, Theme::dim())),
                     Cell::from(Span::styled(s.header_artist, Theme::dim())),
                 ];
                 let widths = vec![
-                    Constraint::Length(4),
+                    Constraint::Length(STATUS_WIDTH),
                     Constraint::Percentage(55),
                     Constraint::Percentage(45),
                 ];
@@ -187,16 +197,21 @@ fn draw_content(
                     .enumerate()
                     .map(|(i, a)| {
                         Row::new(vec![
-                            Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
+                            Cell::from(track_status(
+                                i == selected,
+                                false,
+                                view.is_artist_favorite(&a.artist_id),
+                                view.status,
+                            )),
                             Cell::from(Span::styled(a.name.clone(), Theme::text())),
                         ])
                     })
                     .collect();
                 let header = vec![
-                    Cell::from(Span::styled("#", Theme::dim())),
+                    Cell::from(Span::raw("")),
                     Cell::from(Span::styled(s.header_artist, Theme::dim())),
                 ];
-                let widths = vec![Constraint::Length(4), Constraint::Fill(1)];
+                let widths = vec![Constraint::Length(STATUS_WIDTH), Constraint::Fill(1)];
                 (rows, header, widths, detail.artists.len())
             }
             GenreDetailSubTab::Playlists => {
@@ -206,7 +221,7 @@ fn draw_content(
                     .enumerate()
                     .map(|(i, p)| {
                         Row::new(vec![
-                            Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
+                            Cell::from(track_status(i == selected, false, false, view.status)),
                             Cell::from(Span::styled(p.title.clone(), Theme::text())),
                             Cell::from(Span::styled(p.author.clone(), Theme::dim())),
                             Cell::from(Span::styled(format!("{}", p.nb_songs), Theme::dim())),
@@ -214,13 +229,13 @@ fn draw_content(
                     })
                     .collect();
                 let header = vec![
-                    Cell::from(Span::styled("#", Theme::dim())),
+                    Cell::from(Span::raw("")),
                     Cell::from(Span::styled(s.header_playlist, Theme::dim())),
                     Cell::from(Span::styled(s.header_author, Theme::dim())),
                     Cell::from(Span::styled(s.header_tracks, Theme::dim())),
                 ];
                 let widths = vec![
-                    Constraint::Length(4),
+                    Constraint::Length(STATUS_WIDTH),
                     Constraint::Percentage(45),
                     Constraint::Percentage(35),
                     Constraint::Length(6),
@@ -234,16 +249,16 @@ fn draw_content(
                     .enumerate()
                     .map(|(i, r)| {
                         Row::new(vec![
-                            Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
+                            Cell::from(track_status(i == selected, false, false, view.status)),
                             Cell::from(Span::styled(r.title.clone(), Theme::text())),
                         ])
                     })
                     .collect();
                 let header = vec![
-                    Cell::from(Span::styled("#", Theme::dim())),
+                    Cell::from(Span::raw("")),
                     Cell::from(Span::styled(s.header_radio, Theme::dim())),
                 ];
-                let widths = vec![Constraint::Length(4), Constraint::Fill(1)];
+                let widths = vec![Constraint::Length(STATUS_WIDTH), Constraint::Fill(1)];
                 (rows, header, widths, detail.radios.len())
             }
         };
@@ -266,11 +281,7 @@ fn draw_content(
                 .title_style(Theme::title()),
         )
         .row_highlight_style(Theme::highlight())
-        .highlight_symbol(if sub_tab == GenreDetailSubTab::Tracks {
-            ""
-        } else {
-            "> "
-        });
+        .highlight_symbol("");
 
     let mut state = view.table_state(RowsKind::GenreDetail, selected.min(count - 1));
     frame.render_stateful_widget(table, area, &mut state);

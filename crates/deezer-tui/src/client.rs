@@ -4560,19 +4560,35 @@ impl Client {
             })
             .unwrap_or(0);
 
-        // l: toggle favorite for focused track (L, the playing one, is a
-        // player control)
-        if key.code == KeyCode::Char('l')
-            && !self.view.vim_keys
-            && sub_tab == GenreDetailSubTab::Tracks
-        {
-            if let Some(ref detail) = self.view.genre_detail {
-                if let Some(track) = detail.tracks.get(selected) {
-                    let track_id = track.track_id.clone();
-                    return self.toggle_track_favorite(&track_id);
+        // l: toggle favorite for the focused track, album or artist (L, the
+        // playing track, is a player control)
+        if key.code == KeyCode::Char('l') && !self.view.vim_keys {
+            let Some(ref detail) = self.view.genre_detail else {
+                return KeyAction::Continue;
+            };
+            let cmd = match sub_tab {
+                GenreDetailSubTab::Tracks => {
+                    if let Some(track) = detail.tracks.get(selected) {
+                        let track_id = track.track_id.clone();
+                        return self.toggle_track_favorite(&track_id);
+                    }
+                    None
                 }
-            }
-            return KeyAction::Continue;
+                GenreDetailSubTab::NewReleases => detail
+                    .new_releases
+                    .get(selected)
+                    .map(|a| self.album_favorite_cmd(&a.album_id)),
+                GenreDetailSubTab::Albums => detail
+                    .albums
+                    .get(selected)
+                    .map(|a| self.album_favorite_cmd(&a.album_id)),
+                GenreDetailSubTab::Artists => detail
+                    .artists
+                    .get(selected)
+                    .map(|a| self.artist_favorite_cmd(&a.artist_id)),
+                GenreDetailSubTab::Playlists | GenreDetailSubTab::Radios => None,
+            };
+            return cmd.map_or(KeyAction::Continue, KeyAction::SendCommand);
         }
 
         match key.code {
@@ -6324,6 +6340,47 @@ mod tests {
         let row = text.lines().find(|l| l.contains("Record")).unwrap();
         let heart = row.find('♥').expect("♥ on the album row");
         assert!(heart < row.find("Record").unwrap(), "{row}");
+    }
+
+    #[tokio::test]
+    async fn genre_page_albums_take_likes_and_show_them_in_the_status_column() {
+        let album = AlbumData {
+            album_id: "a1".into(),
+            title: "Record".into(),
+            artist: "Band".into(),
+            nb_tracks: 1,
+            release_date: String::new(),
+            nb_fan: 0,
+        };
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        client.view.vim_keys = false;
+        client.view.genre_detail = Some(deezer_core::api::models::GenreDetail {
+            genre_id: 132,
+            name: "Pop".into(),
+            tracks: Vec::new(),
+            new_releases: Vec::new(),
+            albums: vec![album],
+            artists: Vec::new(),
+            playlists: Vec::new(),
+            radios: Vec::new(),
+        });
+        client.view.overlay = Some(Overlay::GenreDetail {
+            sub_tab: GenreDetailSubTab::Albums,
+            selected: 0,
+        });
+        assert!(matches!(
+            client.handle_key(KeyEvent::from(KeyCode::Char('l'))),
+            KeyAction::SendCommand(Command::AddFavoriteAlbum { album_id }) if album_id == "a1"
+        ));
+        client.view.favorite_album_ids = vec!["a1".into()];
+        let text = drawn_text(&mut client);
+        let row = text.lines().find(|l| l.contains("Record")).unwrap();
+        let heart = row.find('♥').expect("♥ on the album row");
+        assert!(heart < row.find("Record").unwrap(), "{row}");
+        assert!(!row.contains("  1 "), "no numbering column: {row}");
     }
 
     fn drawn_text(client: &mut Client) -> String {
