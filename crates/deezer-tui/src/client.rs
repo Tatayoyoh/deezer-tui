@@ -6300,7 +6300,7 @@ mod tests {
         client.view.favorite_album_ids = vec!["a1".into()];
         assert!(drawn_text(&mut client).contains('♥'));
 
-        // Artist page: ♥ after a favorite album's title.
+        // Artist page: ♥ in the status column of a favorite album.
         client.view.artist_detail = Some(ArtistDetail {
             artist_id: "r1".into(),
             name: "Band".into(),
@@ -6319,7 +6319,11 @@ mod tests {
         });
         client.view.artist_detail_sub_tab = ArtistSubTab::Albums;
         client.view.overlay = Some(Overlay::ArtistDetail);
-        assert!(drawn_text(&mut client).contains("Record ♥"));
+        client.view.artist_detail_left_focused = false;
+        let text = drawn_text(&mut client);
+        let row = text.lines().find(|l| l.contains("Record")).unwrap();
+        let heart = row.find('♥').expect("♥ on the album row");
+        assert!(heart < row.find("Record").unwrap(), "{row}");
     }
 
     fn drawn_text(client: &mut Client) -> String {

@@ -423,7 +423,7 @@ fn draw_album_list(
     }
 
     let mut header_cells = vec![
-        Cell::from(Span::styled("#", Theme::dim())),
+        Cell::from(Span::raw("")),
         Cell::from(Span::styled(s.header_title, Theme::dim())),
     ];
     if show_type {
@@ -438,13 +438,11 @@ fn draw_album_list(
         .iter()
         .enumerate()
         .map(|(i, album)| {
-            let mut title = vec![Span::styled(album.title.as_str(), Theme::text())];
-            if view.is_album_favorite(&album.album_id) {
-                title.push(Span::styled(" ♥", heart_style()));
-            }
+            let is_selected = !view.artist_detail_left_focused && i == selected;
+            let is_fav = view.is_album_favorite(&album.album_id);
             let mut cells = vec![
-                Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
-                Cell::from(Line::from(title)),
+                Cell::from(track_status(is_selected, false, is_fav, view.status)),
+                Cell::from(Span::styled(&album.title, Theme::text())),
             ];
             if show_type {
                 cells.push(Cell::from(Span::styled(
@@ -463,7 +461,7 @@ fn draw_album_list(
 
     let widths: Vec<Constraint> = if show_type {
         vec![
-            Constraint::Length(4),
+            Constraint::Length(STATUS_WIDTH),
             Constraint::Percentage(40),
             Constraint::Length(8),
             Constraint::Length(12),
@@ -471,7 +469,7 @@ fn draw_album_list(
         ]
     } else {
         vec![
-            Constraint::Length(4),
+            Constraint::Length(STATUS_WIDTH),
             Constraint::Percentage(50),
             Constraint::Length(12),
             Constraint::Length(8),
@@ -486,7 +484,7 @@ fn draw_album_list(
                 .padding(ratatui::widgets::Padding::new(1, 1, 0, 0)),
         )
         .row_highlight_style(Theme::highlight())
-        .highlight_symbol("> ");
+        .highlight_symbol("");
 
     let mut table_state = view.table_state(RowsKind::ArtistDetail, selected);
     frame.render_stateful_widget(table, area, &mut table_state);
@@ -516,7 +514,7 @@ fn draw_similar_artists(
     }
 
     let header = Row::new(vec![
-        Cell::from(Span::styled("#", Theme::dim())),
+        Cell::from(Span::raw("")),
         Cell::from(Span::styled(s.header_title, Theme::dim())),
         Cell::from(Span::styled(s.fans_label.trim(), Theme::dim())),
     ])
@@ -526,20 +524,18 @@ fn draw_similar_artists(
         .iter()
         .enumerate()
         .map(|(i, artist)| {
-            let mut name = vec![Span::styled(artist.name.as_str(), Theme::text())];
-            if view.is_artist_favorite(&artist.artist_id) {
-                name.push(Span::styled(" ♥", heart_style()));
-            }
+            let is_selected = !view.artist_detail_left_focused && i == selected;
+            let is_fav = view.is_artist_favorite(&artist.artist_id);
             Row::new(vec![
-                Cell::from(Span::styled(format!("{:>3}", i + 1), Theme::dim())),
-                Cell::from(Line::from(name)),
+                Cell::from(track_status(is_selected, false, is_fav, view.status)),
+                Cell::from(Span::styled(&artist.name, Theme::text())),
                 Cell::from(Span::styled(format_fans(artist.nb_fan), Theme::dim())),
             ])
         })
         .collect();
 
     let widths = [
-        Constraint::Length(4),
+        Constraint::Length(STATUS_WIDTH),
         Constraint::Min(20),
         Constraint::Length(10),
     ];
@@ -552,7 +548,7 @@ fn draw_similar_artists(
                 .padding(ratatui::widgets::Padding::new(1, 1, 0, 0)),
         )
         .row_highlight_style(Theme::highlight())
-        .highlight_symbol("> ");
+        .highlight_symbol("");
 
     let mut table_state = view.table_state(RowsKind::ArtistDetail, selected);
     frame.render_stateful_widget(table, area, &mut table_state);
