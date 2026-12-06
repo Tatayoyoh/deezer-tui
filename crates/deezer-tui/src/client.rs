@@ -3730,6 +3730,7 @@ impl Client {
             KeyCode::Char('b') => Command::PrevTrack,
             KeyCode::Char('s') => Command::ToggleShuffle,
             KeyCode::Char('r') => Command::CycleRepeat,
+            KeyCode::Char('f') => Command::StartFlow,
             KeyCode::Char('m') => return Some(self.start_mix_focused_or_playing()),
             KeyCode::Char('L') => {
                 if let Some(ref track) = self.view.current_track {
@@ -4007,10 +4008,8 @@ impl Client {
             }
             return KeyAction::Continue;
         }
-        // f / L / l: toggle favorite for focused track
-        if key.code == KeyCode::Char('f')
-            || key.code == KeyCode::Char('L')
-            || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
+        // L / l: toggle favorite for focused track
+        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
         {
             if let Some(ref detail) = self.view.album_detail {
                 if let Some(track) = detail.tracks.get(self.view.album_detail_selected) {
@@ -4117,10 +4116,8 @@ impl Client {
             }
             return KeyAction::Continue;
         }
-        // f / L / l: toggle favorite for focused track or artist
-        if key.code == KeyCode::Char('f')
-            || key.code == KeyCode::Char('L')
-            || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
+        // L / l: toggle favorite for focused track or artist
+        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
         {
             if self.view.artist_detail_sub_tab == ArtistSubTab::TopTracks {
                 if let Some(ref detail) = self.view.artist_detail {
@@ -4384,10 +4381,8 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        // f / L / l: toggle favorite for focused track
-        if key.code == KeyCode::Char('f')
-            || key.code == KeyCode::Char('L')
-            || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
+        // L / l: toggle favorite for focused track
+        if key.code == KeyCode::Char('L') || (key.code == KeyCode::Char('l') && !self.view.vim_keys)
         {
             if let Some((_, track)) = focused.as_ref() {
                 let track_id = track.track_id.clone();
@@ -4530,9 +4525,8 @@ impl Client {
             })
             .unwrap_or(0);
 
-        // f / L / l: toggle favorite for focused track
-        if (key.code == KeyCode::Char('f')
-            || key.code == KeyCode::Char('L')
+        // L / l: toggle favorite for focused track
+        if (key.code == KeyCode::Char('L')
             || (key.code == KeyCode::Char('l') && !self.view.vim_keys))
             && sub_tab == GenreDetailSubTab::Tracks
         {
@@ -4708,10 +4702,8 @@ impl Client {
                 KeyAction::Continue
             }
             // Toggle favorite
-            KeyCode::Char('f') | KeyCode::Char('L') | KeyCode::Char('l')
-                if key.code == KeyCode::Char('f')
-                    || key.code == KeyCode::Char('L')
-                    || !self.view.vim_keys =>
+            KeyCode::Char('L') | KeyCode::Char('l')
+                if key.code == KeyCode::Char('L') || !self.view.vim_keys =>
             {
                 if let Some(track) = self.view.queue.get(selected) {
                     let track_id = track.track_id.clone();
@@ -6158,6 +6150,26 @@ mod tests {
         client.view.overlay = Some(Overlay::WaitingList { selected: 1 });
         client.view.queue = vec![test_track("9"), test_track("5")];
         assert_eq!(mix_seed(client.handle_key(m())).as_deref(), Some("5"));
+    }
+
+    #[tokio::test]
+    async fn f_starts_flow_in_detail_views_and_l_likes_the_focused_track() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        client.view.current_track = Some(test_track("9"));
+        client.view.queue = vec![test_track("9"), test_track("5")];
+        client.view.overlay = Some(Overlay::WaitingList { selected: 1 });
+        assert!(matches!(
+            client.handle_key(KeyEvent::from(KeyCode::Char('f'))),
+            KeyAction::SendCommand(Command::StartFlow)
+        ));
+        assert!(!client.view.is_track_favorite("5"));
+        assert!(matches!(
+            client.handle_key(KeyEvent::from(KeyCode::Char('L'))),
+            KeyAction::SendCommand(Command::AddFavorite { track_id }) if track_id == "5"
+        ));
     }
 
     fn drawn_text(client: &mut Client) -> String {
