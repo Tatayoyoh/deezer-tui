@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.22.0] - 2026-12-06
 
 ### Added
 - Deezer Family: choose a profile after login, remembered across launches; switch it from Settings (`ctrl+o`) → Change profile. Only for family account admin.
