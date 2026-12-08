@@ -735,3 +735,61 @@ pub async fn read_line<T: for<'de> Deserialize<'de>, R: tokio::io::AsyncRead + U
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     Ok(Some(msg))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory() -> ViewMemory {
+        ViewMemory {
+            search_input: "daft punk".into(),
+            genres_filter: "rock".into(),
+            favorites_selected: 3,
+            artist_sub_tab: ArtistSubTab::default(),
+            playlist_sort: PlaylistSort::default(),
+            pages: vec![
+                PageMemory {
+                    sub_tab: GenreDetailSubTab::NewReleases,
+                    selected: 4,
+                },
+                PageMemory {
+                    selected: 7,
+                    ..PageMemory::default()
+                },
+            ],
+            ..ViewMemory::default()
+        }
+    }
+
+    #[test]
+    fn saved_view_survives_the_socket_both_ways() {
+        let line = serde_json::to_string(&Command::SaveViewMemory { memory: memory() }).unwrap();
+        let Command::SaveViewMemory { memory: sent } = serde_json::from_str(&line).unwrap() else {
+            panic!("not SaveViewMemory: {line}");
+        };
+        assert_eq!(sent, memory());
+
+        let snap = ServerMessage::Snapshot(DaemonSnapshot {
+            view_memory: memory(),
+            ..DaemonSnapshot::default()
+        });
+        let line = serde_json::to_string(&snap).unwrap();
+        let ServerMessage::Snapshot(back) = serde_json::from_str(&line).unwrap() else {
+            panic!("not a snapshot: {line}");
+        };
+        assert_eq!(back.view_memory, memory());
+    }
+
+    #[test]
+    fn snapshot_from_a_daemon_without_view_memory_still_parses() {
+        let mut json = serde_json::to_value(DaemonSnapshot::default()).unwrap();
+        json.as_object_mut().unwrap().remove("view_memory");
+        let snap: DaemonSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(snap.view_memory, ViewMemory::default());
+
+        // A partial memory (older client, fewer fields) keeps the defaults.
+        let partial: ViewMemory = serde_json::from_str(r#"{"search_input":"x"}"#).unwrap();
+        assert_eq!(partial.search_input, "x");
+        assert!(partial.pages.is_empty());
+    }
+}
