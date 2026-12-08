@@ -13,7 +13,19 @@ use deezer_core::offline::OfflineTrack;
 use deezer_core::player::eq::EqSettings;
 use deezer_core::player::state::{PlaybackStatus, RepeatMode};
 
-use crate::client::PlaylistSort;
+/// Display order of the playlist detail modal's tracks, cycled with `o`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlaylistSort {
+    /// The playlist's own order.
+    #[default]
+    Default,
+    /// Most recently added first (`DATE_ADD`).
+    RecentlyAdded,
+    Title,
+    Artist,
+    Album,
+    Duration,
+}
 
 /// Commands sent from the TUI client to the daemon.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,7 +208,7 @@ pub enum Command {
     /// Clear the entire navigation overlay stack (e.g. when entering a new top-level detail).
     ClearNavOverlayStack,
     /// Remember the client's cursors and filters for the next reconnection.
-    SaveViewMemory { memory: ViewMemory },
+    SaveViewMemory { memory: Box<ViewMemory> },
     /// Change the preferred audio quality (persisted to config). Takes effect on next track.
     SetQuality { quality: AudioQuality },
     /// Replace the equalizer settings (applied live, persisted to config).
@@ -213,8 +225,11 @@ pub struct ViewMemory {
     pub search_input: String,
     pub favorites_filter: String,
     pub favorites_selected: usize,
+    pub moods_selected: usize,
     pub radio_filter: String,
+    pub radios_selected: usize,
     pub genres_filter: String,
+    pub genres_selected: usize,
     pub offline_filter: String,
     pub offline_selected: usize,
     pub album_selected: usize,
@@ -228,6 +243,7 @@ pub struct ViewMemory {
 
 /// Position within a genre or playlist page.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PageMemory {
     pub sub_tab: GenreDetailSubTab,
     pub selected: usize,
@@ -743,10 +759,14 @@ mod tests {
     fn memory() -> ViewMemory {
         ViewMemory {
             search_input: "daft punk".into(),
+            moods_selected: 2,
+            radio_filter: "jazz".into(),
+            radios_selected: 1,
             genres_filter: "rock".into(),
+            genres_selected: 2,
             favorites_selected: 3,
             artist_sub_tab: ArtistSubTab::default(),
-            playlist_sort: PlaylistSort::default(),
+            playlist_sort: PlaylistSort::Title,
             pages: vec![
                 PageMemory {
                     sub_tab: GenreDetailSubTab::NewReleases,
@@ -763,11 +783,14 @@ mod tests {
 
     #[test]
     fn saved_view_survives_the_socket_both_ways() {
-        let line = serde_json::to_string(&Command::SaveViewMemory { memory: memory() }).unwrap();
+        let line = serde_json::to_string(&Command::SaveViewMemory {
+            memory: Box::new(memory()),
+        })
+        .unwrap();
         let Command::SaveViewMemory { memory: sent } = serde_json::from_str(&line).unwrap() else {
             panic!("not SaveViewMemory: {line}");
         };
-        assert_eq!(sent, memory());
+        assert_eq!(*sent, memory());
 
         let snap = ServerMessage::Snapshot(DaemonSnapshot {
             view_memory: memory(),
@@ -791,5 +814,9 @@ mod tests {
         let partial: ViewMemory = serde_json::from_str(r#"{"search_input":"x"}"#).unwrap();
         assert_eq!(partial.search_input, "x");
         assert!(partial.pages.is_empty());
+
+        let partial_page: PageMemory = serde_json::from_str(r#"{"selected":5}"#).unwrap();
+        assert_eq!(partial_page.sub_tab, GenreDetailSubTab::default());
+        assert_eq!(partial_page.selected, 5);
     }
 }

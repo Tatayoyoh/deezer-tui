@@ -625,12 +625,15 @@ impl Daemon {
                         Some(command) => {
                             debug!(client_id = id, ?command, "Received command");
                             let should_shutdown = matches!(command, Command::Shutdown);
+                            let silent = matches!(command, Command::SaveViewMemory { .. });
                             self.handle_command(command);
 
-                            // Broadcast snapshot to all clients
-                            let snap = self.snapshot();
-                            broadcast_snapshot(&clients, snap).await;
-                            self.mpris_refresh().await;
+                            if !silent {
+                                // Broadcast snapshot to all clients
+                                let snap = self.snapshot();
+                                broadcast_snapshot(&clients, snap).await;
+                                self.mpris_refresh().await;
+                            }
 
                             if should_shutdown {
                                 info!("Shutdown requested, exiting daemon");
@@ -1417,7 +1420,7 @@ impl Daemon {
                 self.nav_overlay_stack.clear();
             }
             Command::SaveViewMemory { memory } => {
-                self.view_memory = memory;
+                self.view_memory = *memory;
             }
             Command::Shutdown => {
                 // Handled in the main loop

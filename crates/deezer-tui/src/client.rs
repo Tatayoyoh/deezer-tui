@@ -37,6 +37,7 @@ use crate::release_notes::{self, NoteLine};
 use crate::self_update;
 use deezer_core::offline::OfflineTrack;
 
+pub use crate::protocol::PlaylistSort;
 use crate::protocol::{
     pid_path, read_line, socket_path, ActiveTab, Command, DaemonSnapshot, ExploreCategory,
     FavoritesCategory, GenreDetailSubTab, GenreItem, MoodEntry, NavOverlay, OfflineCategory,
@@ -729,20 +730,6 @@ fn contains(rect: Rect, col: u16, row: u16) -> bool {
     col >= rect.x && col < rect.right() && row >= rect.y && row < rect.bottom()
 }
 
-/// Display order of the playlist detail modal's tracks, cycled with `o`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum PlaylistSort {
-    /// The playlist's own order.
-    #[default]
-    Default,
-    /// Most recently added first (`DATE_ADD`).
-    RecentlyAdded,
-    Title,
-    Artist,
-    Album,
-    Duration,
-}
-
 impl PlaylistSort {
     pub fn next(self) -> Self {
         match self {
@@ -1165,8 +1152,11 @@ impl ViewState {
             search_input: self.search_input.clone(),
             favorites_filter: self.favorites_filter_input.clone(),
             favorites_selected: self.favorites_filter_selected,
+            moods_selected: self.moods_selected,
             radio_filter: self.radio_filter_input.clone(),
+            radios_selected: self.radios_selected,
             genres_filter: self.genres_filter_input.clone(),
+            genres_selected: self.genres_selected,
             offline_filter: self.offline_filter_input.clone(),
             offline_selected: self.offline_filter_selected,
             album_selected: self.album_detail_selected,
@@ -1179,23 +1169,46 @@ impl ViewState {
     }
 
     fn restore_memory(&mut self, memory: &ViewMemory) {
-        // Filtering resets these cursors; the daemon's values are still right.
-        let (radios_selected, genres_selected) = (self.radios_selected, self.genres_selected);
         self.search_input = memory.search_input.clone();
         self.favorites_filter_input = memory.favorites_filter.clone();
         self.favorites_filter_selected = memory.favorites_selected;
         self.apply_favorites_filter();
+        self.moods_selected = memory
+            .moods_selected
+            .min(self.moods.len().saturating_sub(1));
         self.radio_filter_input = memory.radio_filter.clone();
         self.apply_radio_filter();
-        self.radios_selected = radios_selected;
+        self.radios_selected = memory
+            .radios_selected
+            .min(self.radios_filtered.len().saturating_sub(1));
         self.genres_filter_input = memory.genres_filter.clone();
         self.apply_genres_filter();
-        self.genres_selected = genres_selected;
+        self.genres_selected = memory
+            .genres_selected
+            .min(self.genres_filtered.len().saturating_sub(1));
         self.offline_filter_input = memory.offline_filter.clone();
         self.offline_filter_selected = memory.offline_selected;
-        self.album_detail_selected = memory.album_selected;
-        self.artist_detail_selected = memory.artist_selected;
+        self.clamp_offline_selection();
+        self.album_detail_selected = self
+            .album_detail
+            .as_ref()
+            .map_or(memory.album_selected, |d| {
+                memory.album_selected.min(d.tracks.len().saturating_sub(1))
+            });
         self.artist_detail_sub_tab = memory.artist_sub_tab;
+        self.artist_detail_selected =
+            self.artist_detail
+                .as_ref()
+                .map_or(memory.artist_selected, |d| {
+                    let len = match self.artist_detail_sub_tab {
+                        ArtistSubTab::TopTracks => d.top_tracks.len(),
+                        ArtistSubTab::Albums | ArtistSubTab::Lives | ArtistSubTab::Other => {
+                            d.albums_for_tab(self.artist_detail_sub_tab).len()
+                        }
+                        ArtistSubTab::Similar => d.similar_artists.len(),
+                    };
+                    memory.artist_selected.min(len.saturating_sub(1))
+                });
         self.playlist_detail_filter_input = memory.playlist_filter.clone();
         self.playlist_detail_sort = memory.playlist_sort;
         let mut pages = memory.pages.iter();
@@ -1611,16 +1624,17 @@ impl ViewState {
             self.login_mode = LoginMode::Button;
             self.login_input.clear();
             self.login_cursor = 0;
-            self.search_input.clear();
             self.overlay = None;
             self.overlay_stack.clear();
             self.popup = None;
-            self.radio_filter_input.clear();
             self.radio_filter_typing = false;
-            self.genres_filter_input.clear();
             self.genres_filter_typing = false;
-            self.favorites_filter_input.clear();
             self.favorites_filter_typing = false;
+            self.offline_filter_typing = false;
+            self.offline_detail_filter_input.clear();
+            self.offline_detail_filter_typing = false;
+            self.playlist_detail_filter_typing = false;
+            self.restore_memory(&ViewMemory::default());
         }
     }
 
@@ -2238,6 +2252,7 @@ impl Client {
             Ok(Some(Ok(ServerMessage::Snapshot(snap)))) => {
                 self.view.update_from_snapshot(snap);
                 self.update_terminal_title();
+                self.maybe_fetch_cover_image();
             }
             _ => {
                 // Timeout, disconnect, or error — proceed with default state
@@ -2441,15 +2456,17 @@ impl Client {
 
             // Saved as it changes: closing the window kills the client without
             // giving it a chance to save on exit.
-            let memory = self.view.memory();
-            if running && memory != saved_memory {
-                let cmd = Command::SaveViewMemory {
-                    memory: memory.clone(),
-                };
-                if let Err(e) = self.send_cmd(&cmd).await {
-                    debug!("Send view memory error: {e}");
+            if running && self.view.synced_with_daemon && self.view.screen == Screen::Main {
+                let memory = self.view.memory();
+                if memory != saved_memory {
+                    let cmd = Command::SaveViewMemory {
+                        memory: Box::new(memory.clone()),
+                    };
+                    if let Err(e) = self.send_cmd(&cmd).await {
+                        debug!("Send view memory error: {e}");
+                    }
+                    saved_memory = memory;
                 }
-                saved_memory = memory;
             }
 
             if !running {
@@ -2461,7 +2478,14 @@ impl Client {
             // timeout here).
             match self.server_rx.try_recv() {
                 Ok(Ok(ServerMessage::Snapshot(snap))) => {
+                    let was_synced = self.view.synced_with_daemon;
+                    let prev_screen = self.view.screen;
                     self.view.update_from_snapshot(snap);
+                    if !was_synced
+                        || (prev_screen == Screen::Main && self.view.screen == Screen::Login)
+                    {
+                        saved_memory = self.view.memory();
+                    }
                     self.update_terminal_title();
                     self.maybe_fetch_cover_image();
                 }
@@ -6509,10 +6533,52 @@ mod tests {
 
     #[test]
     fn reopened_window_keeps_sub_tab_cursor_and_filter() {
+        let genres = vec![
+            GenreItem {
+                id: 1,
+                name: "Rock Classics".into(),
+            },
+            GenreItem {
+                id: 2,
+                name: "Pop".into(),
+            },
+            GenreItem {
+                id: 3,
+                name: "Hard Rock".into(),
+            },
+            GenreItem {
+                id: 4,
+                name: "Indie Rock".into(),
+            },
+        ];
+        let radios = vec![
+            RadioItem {
+                id: 10,
+                title: "Jazz Classics".into(),
+            },
+            RadioItem {
+                id: 11,
+                title: "Smooth Jazz".into(),
+            },
+        ];
+        let moods = vec![
+            MoodEntry {
+                id: "1".into(),
+                title: "Chill".into(),
+                ..MoodEntry::default()
+            },
+            MoodEntry {
+                id: "2".into(),
+                title: "Focus".into(),
+                ..MoodEntry::default()
+            },
+        ];
         let snap = DaemonSnapshot {
             screen: Screen::Main,
             nav_overlay: Some(NavOverlay::GenreDetail),
-            genres_selected: 2,
+            genres,
+            radios,
+            moods,
             ..DaemonSnapshot::default()
         };
         let mut view = ViewState::from_snapshot(&snap);
@@ -6521,6 +6587,12 @@ mod tests {
             selected: 4,
         });
         view.genres_filter_input = "rock".into();
+        view.apply_genres_filter();
+        view.genres_selected = 2;
+        view.radio_filter_input = "jazz".into();
+        view.apply_radio_filter();
+        view.radios_selected = 1;
+        view.moods_selected = 1;
 
         let mut reopened = ViewState::awaiting_daemon();
         reopened.update_from_snapshot(DaemonSnapshot {
@@ -6530,6 +6602,42 @@ mod tests {
         assert_eq!(reopened.overlay, view.overlay);
         assert_eq!(reopened.genres_filter_input, "rock");
         assert_eq!(reopened.genres_selected, 2);
+        assert_eq!(reopened.radio_filter_input, "jazz");
+        assert_eq!(reopened.radios_selected, 1);
+        assert_eq!(reopened.moods_selected, 1);
+    }
+
+    #[test]
+    fn logout_clears_all_view_memory() {
+        let mut view = ViewState::from_snapshot(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        view.search_input = "daft punk".into();
+        view.favorites_filter_input = "love".into();
+        view.favorites_filter_selected = 3;
+        view.moods_selected = 2;
+        view.radio_filter_input = "jazz".into();
+        view.radios_selected = 1;
+        view.genres_filter_input = "rock".into();
+        view.genres_selected = 2;
+        view.offline_filter_input = "live".into();
+        view.offline_filter_selected = 4;
+        view.album_detail_selected = 5;
+        view.artist_detail_selected = 6;
+        view.artist_detail_sub_tab = ArtistSubTab::Albums;
+        view.playlist_detail_filter_input = "mix".into();
+        view.playlist_detail_sort = PlaylistSort::Title;
+        view.overlay = Some(Overlay::PlaylistDetail { selected: 7 });
+
+        view.update_from_snapshot(DaemonSnapshot {
+            screen: Screen::Login,
+            ..DaemonSnapshot::default()
+        });
+
+        assert_eq!(view.memory(), ViewMemory::default());
+        assert!(view.overlay.is_none());
+        assert!(view.overlay_stack.is_empty());
     }
 
     #[tokio::test]
