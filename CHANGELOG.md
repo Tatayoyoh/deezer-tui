@@ -4,8 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Fixed
+### Added
 - Reopening the window keeps your place: sub-tabs, cursors, filters and search text
+- Modern layout with collapsible vertical sidebar (`Ctrl+B`, or `Tab` overlay drawer on narrow screens), live cover art thumbnail, compact search/filter bars, and docked waiting list on wide screens (`w`); switch back to the classic horizontal tabs anytime in Settings (`ctrl+o`) → Layout
+- Quick-jump command palette (`Ctrl+P`): fuzzy search across sections, playlists and quick actions in both Modern and Classic layouts
 
 ## [1.22.0] - 2026-12-06
 
