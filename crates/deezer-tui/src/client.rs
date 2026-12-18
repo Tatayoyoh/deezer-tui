@@ -46,6 +46,9 @@ use crate::protocol::{
 use crate::terminal_text::sanitize;
 use crate::theme::{Theme, ThemeId};
 use crate::ui;
+use crate::ui::palette::{self, PaletteAction};
+use crate::ui::queue_panel;
+use crate::ui::sidebar::SidebarItem;
 use deezer_core::api::models::GenreDetail;
 
 const TICK_RATE: Duration = Duration::from_millis(50);
@@ -59,8 +62,48 @@ const MAX_MODAL_OPTIONS: usize = 64;
 /// Settings rows: entries 0..=SETTINGS_QUIT, then, when the ARL can switch
 /// between Deezer Family profiles, a blank line, the "Family account" label
 /// and "Change profile". The two rows in between are not selectable.
-pub const SETTINGS_QUIT: usize = 8;
-pub const SETTINGS_CHANGE_PROFILE: usize = 11;
+const SETTINGS_VIM_KEYS: usize = 5;
+const SETTINGS_LAYOUT: usize = 6;
+pub const SETTINGS_QUIT: usize = 9;
+pub const SETTINGS_CHANGE_PROFILE: usize = 12;
+
+/// UI layout mode, persisted in `config.json` (`"modern"` or `"classic"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// Collapsible vertical sidebar + compact 1-line headers (auto-collapses to
+    /// breadcrumb on narrow terminals).
+    #[default]
+    Modern,
+    /// Original horizontal tab bar + horizontal category sub-tabs.
+    Classic,
+}
+
+impl LayoutMode {
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value {
+            Some("classic") => Self::Classic,
+            _ => Self::Modern,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::Classic => "classic",
+        }
+    }
+
+    pub fn is_modern(self) -> bool {
+        self == Self::Modern
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Modern => Self::Classic,
+            Self::Classic => Self::Modern,
+        }
+    }
+}
 
 /// Input mode for the client (typing in search/login vs normal navigation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -597,6 +640,8 @@ pub enum Overlay {
         version: String,
         progress_msg: String,
     },
+    /// Global quick-jump fuzzy palette (`Ctrl+P`).
+    CommandPalette { query: String, selected: usize },
 }
 
 impl NavOverlay {
@@ -662,6 +707,14 @@ pub enum ClickTarget {
     TransparencyToggle,
     /// Yes / no button of the delete-playlist confirmation.
     ConfirmChoice(bool),
+    /// Entry inside the Modern layout vertical sidebar.
+    SidebarItem(SidebarItem),
+    /// Header / breadcrumb button that toggles the Modern layout sidebar.
+    ToggleSidebar,
+    /// Track row inside the docked Modern queue side panel.
+    QueueRow(usize),
+    /// Close/toggle button in the docked queue side panel header.
+    ToggleQueuePanel,
 }
 
 /// Which list the rows recorded by the draw pass belong to — a click selects
@@ -817,6 +870,27 @@ pub struct ViewState {
     pub favorite_artist_ids: Vec<String>,
     pub favorite_album_ids: Vec<String>,
     pub vim_keys: bool,
+    pub layout_mode: LayoutMode,
+    /// User toggled the Modern sidebar hidden (`Ctrl+B`).
+    pub sidebar_collapsed: bool,
+    /// Floating sidebar drawer opened on top of content (`Tab` when narrow/collapsed).
+    pub sidebar_drawer_open: bool,
+    /// Whether keyboard focus is currently on the Modern vertical sidebar.
+    pub sidebar_focused: bool,
+    /// Updated each draw pass: true when the Modern sidebar is actually visible.
+    pub sidebar_visible: bool,
+    /// Cursor index inside `SidebarItem::all(is_offline)` while sidebar is focused.
+    pub sidebar_selected: usize,
+    /// User toggled the Modern docked queue side panel open (`w` on wide screens).
+    pub queue_docked: bool,
+    /// Updated each draw pass: true when the docked queue panel is actually visible.
+    pub queue_visible: bool,
+    /// Whether keyboard focus is currently on the docked queue side panel.
+    pub queue_focused: bool,
+    /// Selected row index inside the docked queue side panel.
+    pub queue_selected: usize,
+    /// Last rendered terminal width, used to decide docked vs modal queue.
+    pub last_frame_width: u16,
     pub offline_category: OfflineCategory,
     pub offline_tracks: Vec<OfflineTrack>,
     pub offline_albums: Vec<AlbumDetail>,
@@ -918,6 +992,12 @@ pub struct ViewState {
     /// dim the background around it without touching the image cells (dimming
     /// sixel/kitty image cells corrupts the artwork). `None` when no image.
     pub cover_image_area: Option<Rect>,
+    /// Cover art for the currently playing track (Modern sidebar card).
+    pub now_playing_cover: Option<StatefulProtocol>,
+    /// URL of the currently loaded playing-track cover image.
+    pub now_playing_cover_url: String,
+    /// Screen rect where the sidebar cover image was last drawn.
+    pub now_playing_cover_area: Option<Rect>,
 
     /// Button area set by the UI draw pass, used for mouse hit-testing.
     pub login_button_area: Cell<Option<Rect>>,
@@ -1088,7 +1168,21 @@ impl ViewState {
             family_profile_previous: snap.family_profile_previous,
             user_name: snap.user_name.clone(),
             is_offline: snap.is_offline,
-            vim_keys: Config::load().vim_keys,
+            vim_keys: {
+                let cfg = Config::load();
+                cfg.vim_keys
+            },
+            layout_mode: LayoutMode::from_config(Config::load().layout.as_deref()),
+            sidebar_collapsed: false,
+            sidebar_drawer_open: false,
+            sidebar_focused: false,
+            sidebar_visible: false,
+            sidebar_selected: 0,
+            queue_docked: false,
+            queue_visible: false,
+            queue_focused: false,
+            queue_selected: 0,
+            last_frame_width: 0,
 
             offline_filter_input: String::new(),
             offline_filter_typing: false,
@@ -1115,6 +1209,9 @@ impl ViewState {
             cover_image: None,
             cover_image_url: String::new(),
             cover_image_area: None,
+            now_playing_cover: None,
+            now_playing_cover_url: String::new(),
+            now_playing_cover_area: None,
             login_button_area: Cell::new(None),
             login_profile_rows: Cell::new(None),
             click: RefCell::default(),
@@ -1229,6 +1326,17 @@ impl ViewState {
         }
     }
 
+    /// Sync `sidebar_selected` to the currently active `(active_tab, category)`.
+    pub fn sync_sidebar_selection(&mut self) {
+        let active = SidebarItem::active(self);
+        let items = SidebarItem::all(self.is_offline);
+        if let Some(pos) = items.iter().position(|&item| item == active) {
+            self.sidebar_selected = pos;
+        } else {
+            self.sidebar_selected = 0;
+        }
+    }
+
     /// Whether a key represents navigating up (Up arrow, or 'k' if vim_keys is enabled).
     pub fn is_nav_up(&self, code: KeyCode) -> bool {
         Self::nav_up(code, self.vim_keys)
@@ -1320,6 +1428,13 @@ impl ViewState {
         }
     }
 
+    /// Dismiss every open overlay and clear the daemon's nav stack.
+    fn clear_overlays(&mut self) {
+        self.overlay = None;
+        self.overlay_stack.clear();
+        self.nav_commands.push(Command::ClearNavOverlayStack);
+    }
+
     /// Update from a new daemon snapshot, preserving local-only state.
     /// True while a returning modal (help, settings, pickers, dialogs) is open.
     /// Detail pages and the waiting list are not modals — they render as page
@@ -1337,6 +1452,7 @@ impl ViewState {
                     | Overlay::Info { .. }
                     | Overlay::UpdateAvailable { .. }
                     | Overlay::Updating { .. }
+                    | Overlay::CommandPalette { .. }
             )
         )
     }
@@ -1729,6 +1845,7 @@ impl ViewState {
             || self.offline_filter_typing
             || self.offline_detail_filter_typing
             || self.playlist_detail_filter_typing
+            || matches!(self.overlay, Some(Overlay::CommandPalette { .. }))
     }
 
     /// Whether the favorites filter is active (has content or is being typed).
@@ -2119,15 +2236,19 @@ impl Client {
     /// Trigger async image fetch if the cover URL changed.
     /// Uses in-memory cache to avoid re-downloading images already seen on this page.
     fn maybe_fetch_cover_image(&mut self) {
+        self.maybe_fetch_now_playing_cover();
+
         let url = match self.current_cover_url() {
             Some(u) => u.to_string(),
             None => {
-                // No overlay or no URL — clear image and cache
+                // No overlay or no URL — clear detail cover image
                 if self.view.cover_image.is_some() {
                     self.view.cover_image = None;
                     self.view.cover_image_url.clear();
                 }
-                self.image_cache.clear();
+                if self.image_cache.len() > 32 {
+                    self.image_cache.clear();
+                }
                 return;
             }
         };
@@ -2147,6 +2268,51 @@ impl Client {
             return;
         }
 
+        self.spawn_image_fetch(url);
+    }
+
+    /// Fetch the playing track's album cover for the Modern sidebar card.
+    fn maybe_fetch_now_playing_cover(&mut self) {
+        let url = if self.view.layout_mode.is_modern() && !self.view.is_offline {
+            self.view
+                .current_track
+                .as_ref()
+                .map(|t| t.album_picture.as_str())
+                .filter(|p| !p.is_empty())
+                .map(|pic| {
+                    format!(
+                        "https://e-cdns-images.dzcdn.net/images/cover/{pic}/264x264-000000-80-0-0.jpg"
+                    )
+                })
+        } else {
+            None
+        };
+
+        let Some(url) = url else {
+            if self.view.now_playing_cover.is_some() {
+                self.view.now_playing_cover = None;
+                self.view.now_playing_cover_url.clear();
+            }
+            return;
+        };
+
+        if url == self.view.now_playing_cover_url {
+            return;
+        }
+
+        self.view.now_playing_cover_url = url.clone();
+        self.view.now_playing_cover = None;
+
+        if let Some(img) = self.image_cache.get(&url) {
+            let proto = self.picker.new_resize_protocol(img.clone());
+            self.view.now_playing_cover = Some(proto);
+            return;
+        }
+
+        self.spawn_image_fetch(url);
+    }
+
+    fn spawn_image_fetch(&self, url: String) {
         let tx = self.image_tx.clone();
         tokio::spawn(async move {
             match reqwest::get(&url).await {
@@ -2299,12 +2465,16 @@ impl Client {
             // On detail pages `overlay` is the detail itself, so only count
             // layers drawn ON TOP of it: a popup, or a modal overlay that
             // replaces the detail (which then sits in `overlay_stack`).
-            let over_image = self.view.cover_image.is_some()
+            let over_detail_image = self.view.cover_image.is_some()
                 && (self.view.popup.is_some()
                     || !matches!(
                         self.view.overlay,
                         Some(Overlay::AlbumDetail { .. }) | Some(Overlay::ArtistDetail)
                     ));
+            let over_sidebar_image = self.view.sidebar_visible
+                && self.view.now_playing_cover.is_some()
+                && (self.view.popup.is_some() || self.view.has_modal_overlay());
+            let over_image = over_detail_image || over_sidebar_image;
             if prev_over_image && !over_image {
                 terminal.clear()?;
             }
@@ -2512,8 +2682,12 @@ impl Client {
             while let Ok((url, img)) = self.image_rx.try_recv() {
                 self.image_cache.insert(url.clone(), img.clone());
                 if url == self.view.cover_image_url {
-                    let proto = self.picker.new_resize_protocol(img);
+                    let proto = self.picker.new_resize_protocol(img.clone());
                     self.view.cover_image = Some(proto);
+                }
+                if url == self.view.now_playing_cover_url {
+                    let proto = self.picker.new_resize_protocol(img);
+                    self.view.now_playing_cover = Some(proto);
                 }
             }
 
@@ -2636,11 +2810,50 @@ impl Client {
             return KeyAction::Continue;
         }
 
+        // Ctrl+P : toggle global quick-jump command palette
+        if key.code == KeyCode::Char('p')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && self.view.screen == Screen::Main
+            && self.view.popup.is_none()
+        {
+            if matches!(self.view.overlay, Some(Overlay::CommandPalette { .. })) {
+                self.view.pop_overlay();
+                return KeyAction::Continue;
+            }
+            self.view.blur_inputs();
+            self.view.sidebar_focused = false;
+            self.view.sidebar_drawer_open = false;
+            self.view.push_overlay(Overlay::CommandPalette {
+                query: String::new(),
+                selected: 0,
+            });
+            if !self.view.is_offline && self.view.playlists.is_empty() {
+                return KeyAction::SendCommand(Command::RequestPlaylists);
+            }
+            return KeyAction::Continue;
+        }
+
         // Ctrl+F: enter search/filter mode (same as /)
         if key.code == KeyCode::Char('f') && key.modifiers.contains(KeyModifiers::CONTROL) {
             if self.view.screen == Screen::Main {
+                self.view.sidebar_focused = false;
+                self.view.sidebar_drawer_open = false;
+                self.view.queue_focused = false;
                 self.view.focus_filter_input(true);
             }
+            return KeyAction::Continue;
+        }
+
+        // Ctrl+B: toggle vertical sidebar in Modern layout (or drawer on narrow screens)
+        if key.code == KeyCode::Char('b')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && self.view.screen == Screen::Main
+            && self.view.layout_mode.is_modern()
+            && self.view.overlay.is_none()
+            && self.view.popup.is_none()
+            && !self.view.is_text_input_active()
+        {
+            self.toggle_sidebar_or_drawer();
             return KeyAction::Continue;
         }
 
@@ -2894,8 +3107,159 @@ impl Client {
             }
         }
 
+        // Normal mode — when the docked queue side panel has keyboard focus
+        if self.view.queue_visible && self.view.queue_focused {
+            match key.code {
+                KeyCode::Esc => {
+                    self.view.queue_focused = false;
+                    return KeyAction::Continue;
+                }
+                KeyCode::Tab => {
+                    self.view.queue_focused = false;
+                    self.view.sync_sidebar_selection();
+                    if !self.view.sidebar_visible {
+                        self.view.sidebar_drawer_open = true;
+                    }
+                    self.view.sidebar_focused = true;
+                    return KeyAction::Continue;
+                }
+                KeyCode::BackTab => {
+                    self.view.queue_focused = false;
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_left(code) => {
+                    self.view.queue_focused = false;
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_up(code) => {
+                    self.view.queue_selected = self.view.queue_selected.saturating_sub(1);
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_down(code) => {
+                    if !self.view.queue.is_empty() {
+                        self.view.queue_selected =
+                            (self.view.queue_selected + 1).min(self.view.queue.len() - 1);
+                    }
+                    return KeyAction::Continue;
+                }
+                KeyCode::Enter => {
+                    if !self.view.queue.is_empty() {
+                        let index = self.view.queue_selected.min(self.view.queue.len() - 1);
+                        return KeyAction::SendCommand(Command::PlayFromQueue { index });
+                    }
+                    return KeyAction::Continue;
+                }
+                KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('d') => {
+                    if !self.view.queue.is_empty() {
+                        let index = self.view.queue_selected.min(self.view.queue.len() - 1);
+                        if self.view.queue_selected > 0
+                            && self.view.queue_selected >= self.view.queue.len().saturating_sub(1)
+                        {
+                            self.view.queue_selected -= 1;
+                        }
+                        return KeyAction::SendCommand(Command::RemoveFromQueue { index });
+                    }
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char('w') => {
+                    self.view.queue_docked = false;
+                    self.view.queue_focused = false;
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char('x') => {
+                    if let Some(track) = self.view.queue.get(self.view.queue_selected).cloned() {
+                        let is_fav = self.view.is_track_favorite(&track.track_id);
+                        self.view.popup = Some(PopupMenu::manage_only(track, is_fav));
+                    }
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char('/') => {
+                    self.view.queue_focused = false;
+                    self.view.focus_filter_input(true);
+                    return KeyAction::Continue;
+                }
+                _ => {}
+            }
+        }
+
+        // Normal mode — when the Modern vertical sidebar (docked or drawer) has focus
+        if (self.view.sidebar_visible || self.view.sidebar_drawer_open) && self.view.sidebar_focused
+        {
+            let items = SidebarItem::all(self.view.is_offline);
+            match key.code {
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => {
+                    self.view.sidebar_focused = false;
+                    self.view.sidebar_drawer_open = false;
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char('/') => {
+                    self.view.sidebar_focused = false;
+                    self.view.sidebar_drawer_open = false;
+                    self.view.focus_filter_input(true);
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_up(code) => {
+                    self.view.sidebar_selected = self.view.sidebar_selected.saturating_sub(1);
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_down(code) => {
+                    if !items.is_empty() {
+                        self.view.sidebar_selected =
+                            (self.view.sidebar_selected + 1).min(items.len() - 1);
+                    }
+                    return KeyAction::Continue;
+                }
+                KeyCode::Enter => {
+                    if let Some(&item) = items.get(self.view.sidebar_selected) {
+                        return self.activate_sidebar_item(item);
+                    }
+                    self.view.sidebar_focused = false;
+                    return KeyAction::Continue;
+                }
+                code if self.view.is_nav_right(code) => {
+                    if let Some(&item) = items.get(self.view.sidebar_selected) {
+                        return self.activate_sidebar_item(item);
+                    }
+                    self.view.sidebar_focused = false;
+                    return KeyAction::Continue;
+                }
+                // Let global playback / overlay shortcuts fall through below.
+                _ => {}
+            }
+        }
+
         // Normal mode
         match key.code {
+            // Modern layout: Tab always targets the sidebar (focuses it when
+            // docked, or toggles it open as a drawer overlay when narrow/collapsed).
+            KeyCode::Tab if self.view.layout_mode.is_modern() => {
+                if self.view.queue_visible && !self.view.queue_focused {
+                    self.view.queue_focused = true;
+                    if !self.view.queue.is_empty() {
+                        self.view.queue_selected =
+                            self.view.queue_selected.min(self.view.queue.len() - 1);
+                    }
+                } else if self.view.sidebar_visible {
+                    self.view.sync_sidebar_selection();
+                    self.view.sidebar_focused = true;
+                } else {
+                    self.view.sync_sidebar_selection();
+                    self.view.sidebar_drawer_open = true;
+                    self.view.sidebar_focused = true;
+                }
+                KeyAction::Continue
+            }
+            KeyCode::BackTab if self.view.layout_mode.is_modern() => {
+                if self.view.sidebar_visible {
+                    self.view.sync_sidebar_selection();
+                    self.view.sidebar_focused = true;
+                } else {
+                    self.view.sync_sidebar_selection();
+                    self.view.sidebar_drawer_open = true;
+                    self.view.sidebar_focused = true;
+                }
+                KeyAction::Continue
+            }
             // Tab navigation (disabled in offline mode — only Offline tab available)
             KeyCode::Tab | KeyCode::BackTab if self.view.is_offline => KeyAction::Continue,
             KeyCode::Tab => KeyAction::SendCommand(Command::NextTab),
@@ -2919,15 +3283,34 @@ impl Client {
             // Open artist detail page
             KeyCode::Char('t') => self.open_artist_detail(),
 
-            // Open waiting list
-            KeyCode::Char('w') => {
-                self.view.push_overlay(Overlay::WaitingList { selected: 0 });
-                KeyAction::Continue
-            }
+            // Open waiting list (docked side panel on wide Modern screens, modal otherwise)
+            KeyCode::Char('w') => self.toggle_waiting_list(),
 
-            // Category navigation (h/l or left/right)
-            code if self.view.is_nav_left(code) => KeyAction::SendCommand(Command::PrevCategory),
-            code if self.view.is_nav_right(code) => KeyAction::SendCommand(Command::NextCategory),
+            // Category navigation (h/l or left/right). In Modern layout with the
+            // sidebar visible, Left/h on non-Search views focuses the sidebar.
+            code if self.view.is_nav_left(code) => {
+                if self.view.sidebar_visible && self.view.active_tab != ActiveTab::Search {
+                    self.view.sync_sidebar_selection();
+                    self.view.sidebar_focused = true;
+                    KeyAction::Continue
+                } else {
+                    KeyAction::SendCommand(Command::PrevCategory)
+                }
+            }
+            code if self.view.is_nav_right(code) => {
+                if self.view.queue_visible && self.view.active_tab != ActiveTab::Search {
+                    self.view.queue_focused = true;
+                    if !self.view.queue.is_empty() {
+                        self.view.queue_selected =
+                            self.view.queue_selected.min(self.view.queue.len() - 1);
+                    }
+                    KeyAction::Continue
+                } else if self.view.sidebar_visible && self.view.active_tab != ActiveTab::Search {
+                    KeyAction::Continue
+                } else {
+                    KeyAction::SendCommand(Command::NextCategory)
+                }
+            }
 
             // List navigation
             code if self.view.is_nav_up(code) => {
@@ -3224,9 +3607,16 @@ impl Client {
                             (*selected + 1).min(SETTINGS_QUIT)
                         };
                     }
-                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *selected == 5 => {
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                        if *selected == SETTINGS_VIM_KEYS =>
+                    {
                         self.view.vim_keys = !self.view.vim_keys;
                         let _ = Config::update(|c| c.vim_keys = self.view.vim_keys);
+                    }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                        if *selected == SETTINGS_LAYOUT =>
+                    {
+                        self.toggle_layout_mode();
                     }
                     KeyCode::Enter => {
                         match *selected {
@@ -3269,18 +3659,23 @@ impl Client {
                                     .push_overlay(Overlay::LanguagePicker { selected: idx });
                                 return KeyAction::Continue;
                             }
-                            5 => {
+                            SETTINGS_VIM_KEYS => {
                                 // Vim navigation keys toggle
                                 self.view.vim_keys = !self.view.vim_keys;
                                 let _ = Config::update(|c| c.vim_keys = self.view.vim_keys);
                                 return KeyAction::Continue;
                             }
-                            6 => {
+                            SETTINGS_LAYOUT => {
+                                // UI layout toggle (Modern / Classic)
+                                self.toggle_layout_mode();
+                                return KeyAction::Continue;
+                            }
+                            7 => {
                                 // Logout
                                 self.view.pop_overlay();
                                 return KeyAction::SendCommand(Command::Logout);
                             }
-                            7 => {
+                            8 => {
                                 // Send to background
                                 return KeyAction::Detach;
                             }
@@ -3496,6 +3891,68 @@ impl Client {
             Overlay::Updating { .. } => {
                 // Ignore all keys while update is in progress
                 KeyAction::Continue
+            }
+            Overlay::CommandPalette { query, selected } => {
+                let query_snapshot = query.clone();
+                let current_sel = *selected;
+                match key.code {
+                    KeyCode::Esc => {
+                        self.view.pop_overlay();
+                        KeyAction::Continue
+                    }
+                    KeyCode::Up => {
+                        *selected = selected.saturating_sub(1);
+                        KeyAction::Continue
+                    }
+                    KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        *selected = selected.saturating_sub(1);
+                        KeyAction::Continue
+                    }
+                    KeyCode::Down => {
+                        let count = palette::filtered_entries(&self.view, &query_snapshot).len();
+                        if count > 0 {
+                            if let Some(Overlay::CommandPalette { selected, .. }) =
+                                self.view.overlay.as_mut()
+                            {
+                                *selected = (*selected + 1).min(count - 1);
+                            }
+                        }
+                        KeyAction::Continue
+                    }
+                    KeyCode::Char('j' | 'n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        let count = palette::filtered_entries(&self.view, &query_snapshot).len();
+                        if count > 0 {
+                            if let Some(Overlay::CommandPalette { selected, .. }) =
+                                self.view.overlay.as_mut()
+                            {
+                                *selected = (*selected + 1).min(count - 1);
+                            }
+                        }
+                        KeyAction::Continue
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                        KeyAction::Continue
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        query.push(c);
+                        *selected = 0;
+                        KeyAction::Continue
+                    }
+                    KeyCode::Enter => {
+                        let entries = palette::filtered_entries(&self.view, &query_snapshot);
+                        let chosen = entries
+                            .get(current_sel.min(entries.len().saturating_sub(1)))
+                            .map(|e| e.action.clone());
+                        self.view.pop_overlay();
+                        match chosen {
+                            Some(action) => self.execute_palette_action(action),
+                            None => KeyAction::Continue,
+                        }
+                    }
+                    _ => KeyAction::Continue,
+                }
             }
         }
     }
@@ -5535,6 +5992,10 @@ impl Client {
         if rows.kind == RowsKind::Modal {
             return self.click_modal_row(index);
         }
+        if rows.kind == RowsKind::Tab {
+            self.view.sidebar_focused = false;
+            self.view.queue_focused = false;
+        }
         let select = self.select_row(rows.kind, index);
         if !double {
             return select.map_or(KeyAction::Continue, KeyAction::SendCommand);
@@ -5589,7 +6050,142 @@ impl Client {
     /// Home / End / PageUp / PageDown on the topmost list drawn last frame:
     /// first row, last row, or one screenful up / down. `None` when no list
     /// was drawn, so the key can go to the open modal instead.
+    fn execute_palette_action(&mut self, action: PaletteAction) -> KeyAction {
+        match action {
+            PaletteAction::Navigate(item) => {
+                self.view.clear_overlays();
+                self.activate_sidebar_item(item)
+            }
+            PaletteAction::OpenPlaylist { playlist_id } => {
+                self.view.reset_playlist_detail_filter();
+                self.view
+                    .set_nav_overlay(Overlay::PlaylistDetail { selected: 0 });
+                KeyAction::SendCommand(Command::GetPlaylistDetail { playlist_id })
+            }
+            PaletteAction::StartFlow => KeyAction::SendCommand(Command::StartFlow),
+            PaletteAction::OpenQueue => self.toggle_waiting_list(),
+            PaletteAction::OpenEqualizer => {
+                self.view.push_overlay(Overlay::Equalizer { column: 1 });
+                KeyAction::Continue
+            }
+            PaletteAction::OpenThemes => {
+                let current = Theme::current();
+                let idx = ThemeId::ALL.iter().position(|&t| t == current).unwrap_or(0);
+                self.view
+                    .push_overlay(Overlay::ThemePicker { selected: idx });
+                KeyAction::Continue
+            }
+            PaletteAction::OpenSettings => {
+                self.view.push_overlay(Overlay::Settings { selected: 0 });
+                KeyAction::Continue
+            }
+            PaletteAction::OpenHelp => {
+                self.view.push_overlay(Overlay::Help { scroll: 0 });
+                KeyAction::Continue
+            }
+            PaletteAction::ToggleSidebar => {
+                if self.view.layout_mode.is_modern() {
+                    self.toggle_sidebar_or_drawer();
+                }
+                KeyAction::Continue
+            }
+        }
+    }
+
+    fn toggle_waiting_list(&mut self) -> KeyAction {
+        if self.view.layout_mode.is_modern()
+            && self.view.overlay.is_none()
+            && self.view.last_frame_width >= queue_panel::QUEUE_MIN_TERMINAL_WIDTH
+        {
+            self.view.queue_docked = !self.view.queue_docked;
+            if self.view.queue_docked {
+                self.view.queue_selected = self
+                    .view
+                    .queue_index
+                    .min(self.view.queue.len().saturating_sub(1));
+            } else {
+                self.view.queue_focused = false;
+            }
+        } else {
+            self.view.push_overlay(Overlay::WaitingList { selected: 0 });
+        }
+        KeyAction::Continue
+    }
+
+    fn toggle_sidebar_or_drawer(&mut self) {
+        if self.view.sidebar_drawer_open {
+            self.view.sidebar_drawer_open = false;
+            self.view.sidebar_focused = false;
+        } else if self.view.last_frame_width >= crate::ui::sidebar::SIDEBAR_MIN_TERMINAL_WIDTH {
+            self.view.sidebar_collapsed = !self.view.sidebar_collapsed;
+            if self.view.sidebar_collapsed {
+                self.view.sidebar_focused = false;
+            }
+        } else {
+            self.view.sync_sidebar_selection();
+            self.view.sidebar_drawer_open = true;
+            self.view.sidebar_focused = true;
+        }
+    }
+
+    fn toggle_layout_mode(&mut self) {
+        self.view.layout_mode = self.view.layout_mode.toggle();
+        if !self.view.layout_mode.is_modern() {
+            self.view.sidebar_focused = false;
+            self.view.sidebar_drawer_open = false;
+            self.view.queue_focused = false;
+            self.view.queue_docked = false;
+        }
+        let mode = self.view.layout_mode;
+        let _ = Config::update(|c| c.layout = Some(mode.as_str().to_string()));
+    }
+
+    /// Navigate to a sidebar item in Modern layout and return focus to the
+    /// content pane.
+    fn activate_sidebar_item(&mut self, item: SidebarItem) -> KeyAction {
+        self.view.sidebar_focused = false;
+        self.view.sidebar_drawer_open = false;
+        let (tab, category) = item.to_tab_and_category();
+        if self.view.is_offline && tab != ActiveTab::Downloads {
+            return KeyAction::Continue;
+        }
+        let mut cmds = Vec::with_capacity(2);
+        if self.view.active_tab != tab {
+            cmds.push(Command::SetTab { tab });
+        }
+        if let Some(index) = category {
+            cmds.push(Command::SetCategory { index });
+        }
+        match cmds.len() {
+            0 => KeyAction::Continue,
+            1 => KeyAction::SendCommand(cmds.pop().unwrap()),
+            _ => KeyAction::MultiCommand(cmds),
+        }
+    }
+
     fn jump_in_list(&mut self, code: KeyCode) -> Option<KeyAction> {
+        if self.view.queue_visible
+            && self.view.queue_focused
+            && self.view.overlay.is_none()
+            && self.view.popup.is_none()
+        {
+            let len = self.view.queue.len();
+            if len > 0 {
+                self.view.queue_selected = jump_target(code, self.view.queue_selected, len, 10);
+            }
+            return Some(KeyAction::Continue);
+        }
+        if self.view.sidebar_visible
+            && self.view.sidebar_focused
+            && self.view.overlay.is_none()
+            && self.view.popup.is_none()
+        {
+            let len = SidebarItem::all(self.view.is_offline).len();
+            if len > 0 {
+                self.view.sidebar_selected = jump_target(code, self.view.sidebar_selected, len, 10);
+            }
+            return Some(KeyAction::Continue);
+        }
         let rows = self.view.click.borrow().rows?;
         // A focused album / artist description scrolls with the arrows; there
         // is no row cursor to move.
@@ -5674,7 +6270,8 @@ impl Client {
             | Some(Overlay::ThemePicker { selected })
             | Some(Overlay::LanguagePicker { selected })
             | Some(Overlay::QualityPicker { selected })
-            | Some(Overlay::UpdateAvailable { selected, .. }) => Some(selected),
+            | Some(Overlay::UpdateAvailable { selected, .. })
+            | Some(Overlay::CommandPalette { selected, .. }) => Some(selected),
             _ => None,
         }
     }
@@ -5720,6 +6317,29 @@ impl Client {
             ClickTarget::Tab(_) if self.view.is_offline => KeyAction::Continue,
             ClickTarget::Tab(tab) => KeyAction::SendCommand(Command::SetTab { tab }),
             ClickTarget::Category(index) => KeyAction::SendCommand(Command::SetCategory { index }),
+            ClickTarget::SidebarItem(item) => self.activate_sidebar_item(item),
+            ClickTarget::ToggleSidebar => {
+                if self.view.layout_mode.is_modern() {
+                    self.toggle_sidebar_or_drawer();
+                }
+                KeyAction::Continue
+            }
+            ClickTarget::QueueRow(index) => {
+                self.view.sidebar_focused = false;
+                let already_selected = self.view.queue_focused && self.view.queue_selected == index;
+                self.view.queue_focused = true;
+                self.view.queue_selected = index;
+                if already_selected && index < self.view.queue.len() {
+                    KeyAction::SendCommand(Command::PlayFromQueue { index })
+                } else {
+                    KeyAction::Continue
+                }
+            }
+            ClickTarget::ToggleQueuePanel => {
+                self.view.queue_docked = false;
+                self.view.queue_focused = false;
+                KeyAction::Continue
+            }
             ClickTarget::ArtistSubTab(index) => {
                 if let Some(&sub_tab) = ArtistSubTab::ALL.get(index) {
                     self.view.artist_detail_sub_tab = sub_tab;
@@ -7029,6 +7649,304 @@ mod tests {
                 assert!(!confirm_yes);
             }
             _ => panic!("Expected ConfirmRemoveFavorite sub_menu"),
+        }
+    }
+
+    fn drawn_text_sized(client: &mut Client, width: u16, height: u16) -> String {
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| ui::draw(frame, &mut client.view))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn modern_layout_shows_sidebar_wide_and_breadcrumb_narrow_or_collapsed() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Favorites,
+            favorites_category: FavoritesCategory::Tracks,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        // Wide terminal (120×34): sidebar is visible with group headers.
+        let wide = drawn_text_sized(&mut client, 120, 34);
+        assert!(client.view.sidebar_visible);
+        assert!(wide.contains(t().sidebar_library));
+        assert!(wide.contains(t().sidebar_explore));
+
+        // Ctrl+B collapses the sidebar into the compact breadcrumb header.
+        client.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        let collapsed = drawn_text_sized(&mut client, 120, 34);
+        assert!(!client.view.sidebar_visible);
+        assert!(collapsed.contains('›'));
+        assert!(collapsed.contains("Tab"));
+
+        // Expand again, then shrink below SIDEBAR_MIN_TERMINAL_WIDTH: auto-collapses.
+        client.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        let narrow = drawn_text_sized(&mut client, 80, 24);
+        assert!(!client.view.sidebar_visible);
+        assert!(narrow.contains('›'));
+    }
+
+    #[tokio::test]
+    async fn modern_tab_toggles_sidebar_drawer_overlay_on_narrow_screen() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        // Narrow terminal (80×24): sidebar is hidden initially.
+        let _ = drawn_text_sized(&mut client, 80, 24);
+        assert!(!client.view.sidebar_visible);
+        assert!(!client.view.sidebar_drawer_open);
+
+        // Tab opens the floating sidebar drawer with focus on top of content.
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        assert!(client.view.sidebar_drawer_open);
+        assert!(client.view.sidebar_focused);
+        let drawer = drawn_text_sized(&mut client, 80, 24);
+        assert!(client.view.sidebar_visible);
+        assert!(drawer.contains(t().sidebar_library));
+        // Drawer shows `Tab` (not `^B`) and covers the full height including the player bar.
+        let top_line = drawer.lines().next().unwrap();
+        assert!(top_line.contains("Tab"));
+        assert!(!top_line.contains("^B"));
+        let modal = client.view.click.borrow().modal.expect("drawer modal rect");
+        assert_eq!(modal.height, 24);
+
+        // On a short terminal where the menu overflows, a scrollbar is rendered.
+        let short_drawer = drawn_text_sized(&mut client, 80, 14);
+        assert!(short_drawer.contains('█'));
+
+        // Tab again dismisses the drawer without switching section.
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        assert!(!client.view.sidebar_drawer_open);
+        assert!(!client.view.sidebar_focused);
+
+        // Open again, move down to Favorites > RecentlyPlayed, press Enter:
+        // activates the section AND closes the drawer automatically.
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        client.handle_key(KeyEvent::from(KeyCode::Down));
+        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(!client.view.sidebar_drawer_open);
+        assert!(!client.view.sidebar_focused);
+        assert!(matches!(
+            action,
+            KeyAction::MultiCommand(cmds)
+                if matches!(
+                    cmds.as_slice(),
+                    [Command::SetTab { tab: ActiveTab::Favorites }, Command::SetCategory { index: 0 }]
+                )
+        ));
+    }
+
+    #[tokio::test]
+    async fn modern_sidebar_keyboard_navigation_activates_tab_and_category() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+        let _ = drawn_text_sized(&mut client, 120, 34);
+        assert!(client.view.sidebar_visible);
+        assert!(!client.view.sidebar_focused);
+
+        // Tab focuses sidebar at current item (Search = index 0).
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        assert!(client.view.sidebar_focused);
+        assert_eq!(client.view.sidebar_selected, 0);
+
+        // Move down to Favorites > RecentlyPlayed (index 1) then Tracks (index 2).
+        client.handle_key(KeyEvent::from(KeyCode::Down));
+        client.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(client.view.sidebar_selected, 2);
+
+        // Enter switches to Favorites + Tracks in one step and returns focus to content.
+        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(!client.view.sidebar_focused);
+        assert!(matches!(
+            action,
+            KeyAction::MultiCommand(cmds)
+                if matches!(
+                    cmds.as_slice(),
+                    [Command::SetTab { tab: ActiveTab::Favorites }, Command::SetCategory { index: 1 }]
+                )
+        ));
+    }
+
+    #[tokio::test]
+    async fn settings_toggles_between_modern_and_classic_layout() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Favorites,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+        client.view.overlay = Some(Overlay::Settings {
+            selected: SETTINGS_LAYOUT,
+        });
+
+        let text_modern = drawn_text_sized(&mut client, 120, 34);
+        assert!(text_modern.contains(t().settings_layout));
+        assert!(text_modern.contains(t().layout_modern));
+
+        // Toggle to Classic without touching the user's real config file?
+        // We assert the in-memory transition and rendered UI switch to horizontal tabs.
+        client.view.layout_mode = client.view.layout_mode.toggle();
+        assert_eq!(client.view.layout_mode, LayoutMode::Classic);
+        client.view.overlay = None;
+        let classic = drawn_text_sized(&mut client, 120, 34);
+        assert!(!client.view.sidebar_visible);
+        assert!(classic.contains(t().tab_search.trim()));
+        assert!(classic.contains(t().tab_favorites.trim()));
+    }
+
+    #[tokio::test]
+    async fn modern_sidebar_offline_lists_only_offline_categories() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            is_offline: true,
+            active_tab: ActiveTab::Downloads,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+        let text = drawn_text_sized(&mut client, 120, 34);
+        assert!(client.view.sidebar_visible);
+        assert!(text.contains(t().sidebar_offline));
+        assert!(!text.contains(t().sidebar_library));
+        assert!(!text.contains(t().sidebar_explore));
+        assert_eq!(SidebarItem::all(true).len(), OfflineCategory::ALL.len());
+    }
+
+    #[tokio::test]
+    async fn command_palette_fuzzy_filters_sections_and_playlists() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            playlists: vec![deezer_core::api::models::PlaylistData {
+                playlist_id: "pl-42".into(),
+                title: "Symphonic Metal".into(),
+                nb_songs: 12,
+                author: "Bob".into(),
+                collaborative: false,
+            }],
+            ..DaemonSnapshot::default()
+        });
+
+        // Ctrl+P opens the palette (also works in Classic mode).
+        client.view.layout_mode = LayoutMode::Classic;
+        client.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            client.view.overlay,
+            Some(Overlay::CommandPalette { .. })
+        ));
+        assert!(client.view.is_text_input_active());
+
+        // Typing "playlist" matches the [PLAYLISTS] group prefix so user playlists show up.
+        for ch in "playlist".chars() {
+            client.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        let playlist_text = drawn_text_sized(&mut client, 120, 34);
+        assert!(playlist_text.contains("Symphonic Metal"));
+
+        // Refining with a second word ("playlist symph") narrows directly to the playlist.
+        for ch in " symph".chars() {
+            client.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        let text = drawn_text_sized(&mut client, 120, 34);
+        assert!(text.contains("Symphonic Metal"));
+
+        // Enter opens the playlist detail modal and closes the palette.
+        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(
+            action,
+            KeyAction::SendCommand(Command::GetPlaylistDetail { playlist_id })
+                if playlist_id == "pl-42"
+        ));
+        assert!(matches!(
+            client.view.overlay,
+            Some(Overlay::PlaylistDetail { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn waiting_list_docks_on_wide_modern_and_uses_modal_when_narrow() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Favorites,
+            queue: vec![test_track("1"), test_track("2")],
+            queue_index: 0,
+            current_track: Some(test_track("1")),
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        // Wide screen (>= 125 cols): `w` docks the queue panel on the right.
+        let _ = drawn_text_sized(&mut client, 140, 34);
+        client.handle_key(KeyEvent::from(KeyCode::Char('w')));
+        assert!(client.view.queue_docked);
+        assert!(client.view.overlay.is_none());
+        let wide = drawn_text_sized(&mut client, 140, 34);
+        assert!(client.view.queue_visible);
+        assert!(wide.contains("Title 2"));
+
+        // Tab focuses the docked queue; Down + Enter plays track 1.
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        assert!(client.view.queue_focused);
+        client.handle_key(KeyEvent::from(KeyCode::Down));
+        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(
+            action,
+            KeyAction::SendCommand(Command::PlayFromQueue { index: 1 })
+        ));
+
+        // Pressing `w` again closes the docked queue.
+        client.handle_key(KeyEvent::from(KeyCode::Char('w')));
+        assert!(!client.view.queue_docked);
+        assert!(!client.view.queue_focused);
+
+        // Narrow screen (< 125 cols): `w` opens the modal WaitingList overlay.
+        let _ = drawn_text_sized(&mut client, 100, 34);
+        client.handle_key(KeyEvent::from(KeyCode::Char('w')));
+        assert!(!client.view.queue_docked);
+        assert!(matches!(
+            client.view.overlay,
+            Some(Overlay::WaitingList { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn modern_search_shows_all_sub_sections_even_on_narrow_screen() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            search_display: vec![DisplayItem::from_track(&test_track("1"))],
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        let narrow = drawn_text_sized(&mut client, 72, 24);
+        let s = t();
+        for cat in SearchCategory::ALL {
+            let label = s.search_category_label(cat);
+            assert!(
+                narrow.contains(label),
+                "missing search sub-section {label:?} on narrow screen:\n{narrow}"
+            );
         }
     }
 }

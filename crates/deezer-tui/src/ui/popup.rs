@@ -85,6 +85,10 @@ pub fn draw(frame: &mut Frame, view: &mut ViewState) {
             draw_equalizer(frame, view, *column);
             return;
         }
+        Some(Overlay::CommandPalette { query, selected }) => {
+            crate::ui::palette::draw(frame, view, query, *selected);
+            return;
+        }
         Some(Overlay::UpdateAvailable {
             version,
             download_url: _,
@@ -687,7 +691,16 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
     let mut shortcuts: Vec<(Option<&str>, &str)> = vec![
         // Navigation
         (None, s.help_section_navigation),
-        (Some("Tab / Shift+Tab"), s.help_switch_tabs),
+        (
+            Some("Tab / Shift+Tab"),
+            if view.layout_mode.is_modern() {
+                s.help_focus_sidebar
+            } else {
+                s.help_switch_tabs
+            },
+        ),
+        (Some("Ctrl+B"), s.help_toggle_sidebar),
+        (Some("Ctrl+P"), s.help_command_palette),
         (Some("Ctrl+F or /"), s.help_search),
         (Some("Enter"), s.help_play_submit),
         (Some("Esc"), s.help_settings_back),
@@ -1038,6 +1051,11 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     } else {
         "OFF [e]"
     };
+    let layout_status = if view.layout_mode.is_modern() {
+        s.layout_modern
+    } else {
+        s.layout_classic
+    };
     let entries: &[(&str, &str)] = &[
         (s.settings_shortcuts, "?"),
         (s.settings_themes, ""),
@@ -1045,6 +1063,7 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
         (s.settings_equalizer, eq_status),
         (s.settings_language, ""),
         (s.settings_vim_keys, vim_status),
+        (s.settings_layout, layout_status),
         (s.settings_logout, ""),
         (s.settings_background, "Ctrl+Z"),
         (s.settings_quit, "Ctrl+Q"),
@@ -1111,6 +1130,8 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
                     } else {
                         Theme::dim()
                     }
+                } else if i == 6 {
+                    Style::default().fg(Theme::primary())
                 } else {
                     Theme::shortcut_key()
                 };

@@ -8,10 +8,13 @@ pub mod favorites;
 pub mod genre_detail;
 pub mod login;
 pub mod moods;
+pub mod palette;
 pub mod player;
 pub mod popup;
+pub mod queue_panel;
 pub mod radio;
 pub mod search;
+pub mod sidebar;
 
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
@@ -38,9 +41,10 @@ pub fn draw(frame: &mut Frame, view: &mut ViewState) {
 fn draw_main(frame: &mut Frame, view: &mut ViewState) {
     let area = frame.area();
 
-    // Reset each frame; the album/artist detail draw sets it when it renders a
-    // real cover image, so overlays know whether an image needs protecting.
+    // Reset each frame; the album/artist detail draw and sidebar cover card set
+    // these when they render a real image, so overlays know what to protect.
     view.cover_image_area = None;
+    view.now_playing_cover_area = None;
 
     // Full-screen themed background
     frame.render_widget(Clear, area);
@@ -48,16 +52,6 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
         Block::default().style(Style::default().bg(Theme::bg_with_opacity())),
         area,
     );
-
-    // Layout: tabs (3 lines) | content (fill) | player bar (4 lines)
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),                 // Tab bar (tabs + bottom border)
-            Constraint::Min(5),                    // Content area
-            Constraint::Length(PLAYER_BAR_HEIGHT), // Player bar
-        ])
-        .split(area);
 
     // Content area: detail overlays replace tab content.
     // Show album/artist detail as background whenever it appears anywhere in the overlay chain
@@ -95,39 +89,128 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
             _ => {}
         }
     }
+    let show_detail = show_album || show_artist || show_genre;
+    view.last_frame_width = area.width;
+    let show_docked_sidebar = !show_detail && sidebar::is_visible(view, area);
+    if show_docked_sidebar {
+        view.sidebar_drawer_open = false;
+    }
+    let show_drawer_sidebar = !show_detail
+        && !show_docked_sidebar
+        && view.layout_mode.is_modern()
+        && view.sidebar_drawer_open;
+    let show_sidebar = show_docked_sidebar || show_drawer_sidebar;
+    let show_queue = !show_detail && queue_panel::is_visible(view, area);
+    view.sidebar_visible = show_sidebar;
+    view.queue_visible = show_queue;
+    if !show_sidebar {
+        view.sidebar_focused = false;
+    }
+    if !show_queue {
+        view.queue_focused = false;
+    }
 
-    // Tab bar (computed after show_album/show_artist/show_genre)
-    draw_tabs(
-        frame,
-        view,
-        chunks[0],
-        show_album || show_artist || show_genre,
-    );
+    let player_area;
+    if show_docked_sidebar {
+        // Modern layout with docked vertical sidebar (and optional docked queue on wide screens)
+        let vertical = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(5),                    // Main workspace
+                Constraint::Length(PLAYER_BAR_HEIGHT), // Player bar
+            ])
+            .split(area);
+        player_area = vertical[1];
 
-    if show_album {
-        album_detail::draw(frame, view, chunks[1], detail_as_background);
-    } else if show_artist {
-        artist_detail::draw(frame, view, chunks[1], detail_as_background);
-    } else if show_genre {
-        genre_detail::draw(frame, view, chunks[1]);
+        let dim_cover = view.popup.is_some() || view.has_modal_overlay();
+        if show_queue {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(sidebar::SIDEBAR_WIDTH),
+                    Constraint::Min(20),
+                    Constraint::Length(queue_panel::QUEUE_PANEL_WIDTH),
+                ])
+                .split(vertical[0]);
+            sidebar::draw(frame, view, cols[0], dim_cover);
+            draw_active_tab(frame, view, cols[1]);
+            queue_panel::draw(frame, view, cols[2]);
+        } else {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(sidebar::SIDEBAR_WIDTH),
+                    Constraint::Min(20),
+                ])
+                .split(vertical[0]);
+            sidebar::draw(frame, view, cols[0], dim_cover);
+            draw_active_tab(frame, view, cols[1]);
+        }
     } else {
-        match view.active_tab {
-            ActiveTab::Search => search::draw(frame, view, chunks[1]),
-            ActiveTab::Favorites => favorites::draw(frame, view, chunks[1]),
-            ActiveTab::Explore => explore::draw(frame, view, chunks[1]),
-            ActiveTab::Downloads => downloads::draw(frame, view, chunks[1]),
+        // Classic layout, detail page, or Modern collapsed/narrow (breadcrumb)
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(2),                 // Header (tabs / back / breadcrumb)
+                Constraint::Min(5),                    // Content area
+                Constraint::Length(PLAYER_BAR_HEIGHT), // Player bar
+            ])
+            .split(area);
+        player_area = chunks[2];
+
+        if !show_detail && view.layout_mode.is_modern() {
+            sidebar::draw_breadcrumb(frame, view, chunks[0]);
+        } else {
+            draw_tabs(frame, view, chunks[0], show_detail);
+        }
+
+        if show_album {
+            album_detail::draw(frame, view, chunks[1], detail_as_background);
+        } else if show_artist {
+            artist_detail::draw(frame, view, chunks[1], detail_as_background);
+        } else if show_genre {
+            genre_detail::draw(frame, view, chunks[1]);
+        } else if show_queue {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Min(20),
+                    Constraint::Length(queue_panel::QUEUE_PANEL_WIDTH),
+                ])
+                .split(chunks[1]);
+            draw_active_tab(frame, view, cols[0]);
+            queue_panel::draw(frame, view, cols[1]);
+        } else {
+            draw_active_tab(frame, view, chunks[1]);
         }
     }
 
     // Player bar
-    player::draw(frame, view, chunks[2]);
+    player::draw(frame, view, player_area);
+
+    // Floating sidebar drawer (Modern narrow/collapsed mode when toggled via Tab / Ctrl+B).
+    // Covers the full terminal height (including the left edge of the player bar)
+    // to clearly signal its temporary overlay nature.
+    if show_drawer_sidebar {
+        let dim_cover = view.popup.is_some() || view.has_modal_overlay();
+        sidebar::draw_drawer(frame, view, area, dim_cover);
+    }
 
     // Popup overlay (drawn on top of everything)
     popup::draw(frame, view);
 
     // Status notification: right-aligned on the player bar's top separator.
     // Drawn last so popups' backdrop dimming doesn't wash it out.
-    draw_notification(frame, view, chunks[2]);
+    draw_notification(frame, view, player_area);
+}
+
+fn draw_active_tab(frame: &mut Frame, view: &mut ViewState, area: Rect) {
+    match view.active_tab {
+        ActiveTab::Search => search::draw(frame, view, area),
+        ActiveTab::Favorites => favorites::draw(frame, view, area),
+        ActiveTab::Explore => explore::draw(frame, view, area),
+        ActiveTab::Downloads => downloads::draw(frame, view, area),
+    }
 }
 
 /// Draw the transient status notification as a right-aligned chip on the

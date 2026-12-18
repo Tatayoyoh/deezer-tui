@@ -373,6 +373,133 @@ fn scrollbar_thumb(visible: usize, offset: usize, len: usize) -> (usize, usize) 
     (start, size)
 }
 
+/// Draw a compact 2-row header (1 text row + bottom hairline) used by Modern
+/// layout views: section title on the left, inline clickable `/ Filter` field,
+/// and an optional right-aligned shortcut action (e.g. `g Shuffle`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_compact_filter_header(
+    frame: &mut Frame,
+    view: &ViewState,
+    area: Rect,
+    title: &str,
+    filter_input: &str,
+    filter_placeholder: &str,
+    is_typing: bool,
+    action: Option<(&'static str, &'static str, ClickTarget)>,
+) {
+    let border_style = if is_typing || (!view.sidebar_focused && !view.queue_focused) {
+        Theme::border_focused()
+    } else {
+        Theme::border()
+    };
+    let block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::BOTTOM)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let action_w = action.map_or(0, |(k, lbl, _)| {
+        (k.chars().count() + 1 + lbl.chars().count() + 3) as u16
+    });
+    let title_str = format!(" {} ", title.trim());
+    let title_w = (title_str.chars().count() as u16).min(inner.width / 2);
+
+    let constraints = if action_w > 0 {
+        vec![
+            Constraint::Length(title_w),
+            Constraint::Length(1),
+            Constraint::Min(8),
+            Constraint::Length(1),
+            Constraint::Length(action_w.min(inner.width / 2)),
+        ]
+    } else {
+        vec![
+            Constraint::Length(title_w),
+            Constraint::Length(1),
+            Constraint::Min(8),
+        ]
+    };
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(constraints)
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(title_str, Theme::title())),
+        cols[0],
+    );
+
+    // Inline filter field
+    let filter_area = cols[2];
+    let pill_bg = if Theme::is_transparent() {
+        Color::Reset
+    } else {
+        Theme::surface()
+    };
+    const PREFIX: &str = " / ";
+    let text_span = if filter_input.is_empty() && !is_typing {
+        Span::styled(filter_placeholder, Theme::dim().bg(pill_bg))
+    } else {
+        Span::styled(
+            filter_input,
+            if is_typing {
+                Theme::text().bg(pill_bg).add_modifier(Modifier::BOLD)
+            } else {
+                Theme::text().bg(pill_bg)
+            },
+        )
+    };
+    let used = PREFIX.len()
+        + if filter_input.is_empty() && !is_typing {
+            filter_placeholder.chars().count()
+        } else {
+            filter_input.chars().count()
+        };
+    let pad = (filter_area.width as usize).saturating_sub(used);
+    let filter_line = Line::from(vec![
+        Span::styled(" ", Style::default().bg(pill_bg)),
+        Span::styled("/", Theme::shortcut_key().bg(pill_bg)),
+        Span::styled(" ", Style::default().bg(pill_bg)),
+        text_span,
+        Span::styled(" ".repeat(pad), Style::default().bg(pill_bg)),
+    ]);
+    frame.render_widget(Paragraph::new(filter_line), filter_area);
+    view.record_click(filter_area, ClickTarget::FilterInput);
+
+    if is_typing {
+        let max_cursor = filter_area.width.saturating_sub(1);
+        let cursor_offset =
+            (PREFIX.len() as u16 + filter_input.chars().count() as u16).min(max_cursor);
+        frame.set_cursor_position(Position::new(filter_area.x + cursor_offset, filter_area.y));
+    }
+
+    if let Some((key, label, target)) = action {
+        let act_area = cols[4];
+        let act_line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled(key, Theme::shortcut_key()),
+            Span::raw(" "),
+            Span::styled(
+                label,
+                Style::default()
+                    .fg(Theme::text_color())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ]);
+        frame.render_widget(
+            Paragraph::new(act_line).alignment(Alignment::Right),
+            act_area,
+        );
+        view.record_click(act_area, target);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
