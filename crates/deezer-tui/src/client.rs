@@ -1326,6 +1326,20 @@ impl ViewState {
         }
     }
 
+    /// Focus the search input automatically when landing on an empty Search page.
+    fn maybe_autofocus_search(&mut self) {
+        if self.active_tab == ActiveTab::Search
+            && self.search_display.is_empty()
+            && !self.search_loading
+            && !self.sidebar_focused
+            && !self.queue_focused
+            && self.overlay.is_none()
+            && self.popup.is_none()
+        {
+            self.input_mode = InputMode::Typing;
+        }
+    }
+
     /// True when the Modern sidebar is docked alongside content (wide screen,
     /// not collapsed, not in floating drawer mode). When false on a narrow or
     /// collapsed window, pages render their own horizontal sub-section bar.
@@ -1611,6 +1625,7 @@ impl ViewState {
         }
 
         let prev_screen = self.screen;
+        let prev_tab = self.active_tab;
         let was_logging_in = self.login_loading;
 
         self.screen = snap.screen;
@@ -1631,6 +1646,11 @@ impl ViewState {
         self.search_loading = snap.search_loading;
         self.search_category = snap.search_category;
         self.search_display = snap.search_display;
+        if prev_tab != ActiveTab::Search && self.active_tab == ActiveTab::Search {
+            self.maybe_autofocus_search();
+        } else if prev_tab == ActiveTab::Search && self.active_tab != ActiveTab::Search {
+            self.input_mode = InputMode::Normal;
+        }
         self.favorites = snap.favorites;
         self.favorites_selected = snap.favorites_selected;
         self.favorites_loading = snap.favorites_loading;
@@ -2995,13 +3015,31 @@ impl Client {
                     self.view.input_mode = InputMode::Normal;
                     return KeyAction::Continue;
                 }
+                KeyCode::Tab | KeyCode::BackTab if self.view.layout_mode.is_modern() => {
+                    self.view.input_mode = InputMode::Normal;
+                    self.view.sync_sidebar_selection();
+                    if !self.view.sidebar_visible {
+                        self.view.sidebar_drawer_open = true;
+                    }
+                    self.view.sidebar_focused = true;
+                    return KeyAction::Continue;
+                }
                 KeyCode::Enter => {
-                    if !self.view.search_input.is_empty() {
+                    self.view.input_mode = InputMode::Normal;
+                    if !self.view.search_input.trim().is_empty() {
                         let query = self.view.search_input.clone();
-                        self.view.input_mode = InputMode::Normal;
                         return KeyAction::SendCommand(Command::Search { query });
                     }
-                    self.view.input_mode = InputMode::Normal;
+                    self.view.search_input.clear();
+                    if !self.view.search_display.is_empty() || self.view.search_loading {
+                        self.view.search_display.clear();
+                        self.view.search_results.clear();
+                        self.view.search_selected = 0;
+                        self.view.search_loading = false;
+                        return KeyAction::SendCommand(Command::Search {
+                            query: String::new(),
+                        });
+                    }
                     return KeyAction::Continue;
                 }
                 KeyCode::Char(c) => {
@@ -6203,6 +6241,13 @@ impl Client {
     fn activate_sidebar_item(&mut self, item: SidebarItem) -> KeyAction {
         self.view.sidebar_focused = false;
         self.view.sidebar_drawer_open = false;
+        if item == SidebarItem::Search
+            && self.view.search_display.is_empty()
+            && !self.view.search_loading
+            && !self.view.is_offline
+        {
+            self.view.input_mode = InputMode::Typing;
+        }
         self.sidebar_item_action(item)
     }
 
@@ -6365,7 +6410,15 @@ impl Client {
         match target {
             // Offline mode shows a single tab — there is nothing to switch to.
             ClickTarget::Tab(_) if self.view.is_offline => KeyAction::Continue,
-            ClickTarget::Tab(tab) => KeyAction::SendCommand(Command::SetTab { tab }),
+            ClickTarget::Tab(tab) => {
+                if tab == ActiveTab::Search
+                    && self.view.search_display.is_empty()
+                    && !self.view.search_loading
+                {
+                    self.view.input_mode = InputMode::Typing;
+                }
+                KeyAction::SendCommand(Command::SetTab { tab })
+            }
             ClickTarget::Category(index) => KeyAction::SendCommand(Command::SetCategory { index }),
             ClickTarget::SidebarItem(item) => self.activate_sidebar_item(item),
             ClickTarget::ToggleSidebar => {
@@ -8045,5 +8098,38 @@ mod tests {
                 "missing search sub-section {label:?} on narrow screen:\n{narrow}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn entering_empty_search_autofocuses_input_and_empty_submit_clears_results() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Favorites,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        // Switching into an empty Search via sidebar focuses the search input immediately.
+        let _ = client.activate_sidebar_item(SidebarItem::Search);
+        assert_eq!(client.view.input_mode, InputMode::Typing);
+
+        // Once results exist, re-entering Search stays in Normal mode.
+        client.view.input_mode = InputMode::Normal;
+        client.view.active_tab = ActiveTab::Search;
+        client.view.search_display = vec![DisplayItem::from_track(&test_track("1"))];
+        let _ = client.activate_sidebar_item(SidebarItem::Search);
+        assert_eq!(client.view.input_mode, InputMode::Normal);
+
+        // Clearing the input and pressing Enter clears the displayed results and
+        // notifies the daemon with an empty Search command.
+        client.view.input_mode = InputMode::Typing;
+        client.view.search_input.clear();
+        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(client.view.input_mode, InputMode::Normal);
+        assert!(client.view.search_display.is_empty());
+        assert!(matches!(
+            action,
+            KeyAction::SendCommand(Command::Search { query }) if query.is_empty()
+        ));
     }
 }

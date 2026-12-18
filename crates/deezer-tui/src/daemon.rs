@@ -842,8 +842,16 @@ impl Daemon {
                 }
             }
             Command::Search { query } => {
-                self.last_search_query = query.clone();
-                self.start_search(query);
+                if query.trim().is_empty() {
+                    self.last_search_query.clear();
+                    self.search_results.clear();
+                    self.search_display.clear();
+                    self.search_selected = 0;
+                    self.search_loading = false;
+                } else {
+                    self.last_search_query = query.clone();
+                    self.start_search(query);
+                }
             }
             Command::PlayFromSearch { index } => {
                 // All view: play the picked item alone; a track also gets a
