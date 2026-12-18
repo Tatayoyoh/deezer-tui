@@ -35,6 +35,9 @@ pub struct Config {
     /// Enable vim-style navigation keys (h, j, k, l). Disabled by default.
     #[serde(default)]
     pub vim_keys: bool,
+    /// UI layout mode ("modern" or "classic"). Defaults to modern when unset.
+    #[serde(default)]
+    pub layout: Option<String>,
     /// Graphic equalizer settings (disabled by default).
     #[serde(default)]
     pub equalizer: EqSettings,
@@ -60,6 +63,7 @@ impl Default for Config {
             skip_update_check: false,
             bg_transparency: 0,
             vim_keys: false,
+            layout: None,
             equalizer: EqSettings::default(),
         }
     }
