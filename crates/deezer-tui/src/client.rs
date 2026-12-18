@@ -1326,6 +1326,13 @@ impl ViewState {
         }
     }
 
+    /// True when the Modern sidebar is docked alongside content (wide screen,
+    /// not collapsed, not in floating drawer mode). When false on a narrow or
+    /// collapsed window, pages render their own horizontal sub-section bar.
+    pub fn has_docked_sidebar(&self) -> bool {
+        self.layout_mode.is_modern() && self.sidebar_visible && !self.sidebar_drawer_open
+    }
+
     /// Sync `sidebar_selected` to the currently active `(active_tab, category)`.
     pub fn sync_sidebar_selection(&mut self) {
         let active = SidebarItem::active(self);
@@ -3199,13 +3206,25 @@ impl Client {
                     return KeyAction::Continue;
                 }
                 code if self.view.is_nav_up(code) => {
+                    let prev = self.view.sidebar_selected;
                     self.view.sidebar_selected = self.view.sidebar_selected.saturating_sub(1);
+                    if !self.view.sidebar_drawer_open && self.view.sidebar_selected != prev {
+                        if let Some(&item) = items.get(self.view.sidebar_selected) {
+                            return self.sidebar_item_action(item);
+                        }
+                    }
                     return KeyAction::Continue;
                 }
                 code if self.view.is_nav_down(code) => {
+                    let prev = self.view.sidebar_selected;
                     if !items.is_empty() {
                         self.view.sidebar_selected =
                             (self.view.sidebar_selected + 1).min(items.len() - 1);
+                    }
+                    if !self.view.sidebar_drawer_open && self.view.sidebar_selected != prev {
+                        if let Some(&item) = items.get(self.view.sidebar_selected) {
+                            return self.sidebar_item_action(item);
+                        }
                     }
                     return KeyAction::Continue;
                 }
@@ -3214,6 +3233,7 @@ impl Client {
                         return self.activate_sidebar_item(item);
                     }
                     self.view.sidebar_focused = false;
+                    self.view.sidebar_drawer_open = false;
                     return KeyAction::Continue;
                 }
                 code if self.view.is_nav_right(code) => {
@@ -3221,6 +3241,7 @@ impl Client {
                         return self.activate_sidebar_item(item);
                     }
                     self.view.sidebar_focused = false;
+                    self.view.sidebar_drawer_open = false;
                     return KeyAction::Continue;
                 }
                 // Let global playback / overlay shortcuts fall through below.
@@ -3286,26 +3307,42 @@ impl Client {
             // Open waiting list (docked side panel on wide Modern screens, modal otherwise)
             KeyCode::Char('w') => self.toggle_waiting_list(),
 
-            // Category navigation (h/l or left/right). In Modern layout with the
-            // sidebar visible, Left/h on non-Search views focuses the sidebar.
+            // Category navigation (h/l or left/right).
+            // - In Modern Search without results: sub-sections are hidden and cannot be cycled.
+            // - In Modern wide layout (docked sidebar): Left/h focuses the sidebar.
+            // - In Modern narrow/collapsed layout or Classic: Left/Right cycles sub-sections.
             code if self.view.is_nav_left(code) => {
-                if self.view.sidebar_visible && self.view.active_tab != ActiveTab::Search {
+                let search_without_results = self.view.layout_mode.is_modern()
+                    && self.view.active_tab == ActiveTab::Search
+                    && self.view.search_display.is_empty();
+                if self.view.has_docked_sidebar()
+                    && (self.view.active_tab != ActiveTab::Search || search_without_results)
+                {
                     self.view.sync_sidebar_selection();
                     self.view.sidebar_focused = true;
+                    KeyAction::Continue
+                } else if search_without_results {
                     KeyAction::Continue
                 } else {
                     KeyAction::SendCommand(Command::PrevCategory)
                 }
             }
             code if self.view.is_nav_right(code) => {
-                if self.view.queue_visible && self.view.active_tab != ActiveTab::Search {
+                let search_without_results = self.view.layout_mode.is_modern()
+                    && self.view.active_tab == ActiveTab::Search
+                    && self.view.search_display.is_empty();
+                if self.view.queue_visible
+                    && (self.view.active_tab != ActiveTab::Search || search_without_results)
+                {
                     self.view.queue_focused = true;
                     if !self.view.queue.is_empty() {
                         self.view.queue_selected =
                             self.view.queue_selected.min(self.view.queue.len() - 1);
                     }
                     KeyAction::Continue
-                } else if self.view.sidebar_visible && self.view.active_tab != ActiveTab::Search {
+                } else if search_without_results
+                    || (self.view.has_docked_sidebar() && self.view.active_tab != ActiveTab::Search)
+                {
                     KeyAction::Continue
                 } else {
                     KeyAction::SendCommand(Command::NextCategory)
@@ -6140,11 +6177,9 @@ impl Client {
         let _ = Config::update(|c| c.layout = Some(mode.as_str().to_string()));
     }
 
-    /// Navigate to a sidebar item in Modern layout and return focus to the
-    /// content pane.
-    fn activate_sidebar_item(&mut self, item: SidebarItem) -> KeyAction {
-        self.view.sidebar_focused = false;
-        self.view.sidebar_drawer_open = false;
+    /// Build the daemon command(s) needed to switch to `item` without changing
+    /// sidebar focus (used for live navigation in the docked sidebar).
+    fn sidebar_item_action(&self, item: SidebarItem) -> KeyAction {
         let (tab, category) = item.to_tab_and_category();
         if self.view.is_offline && tab != ActiveTab::Downloads {
             return KeyAction::Continue;
@@ -6163,6 +6198,14 @@ impl Client {
         }
     }
 
+    /// Navigate to a sidebar item in Modern layout and return focus to the
+    /// content pane.
+    fn activate_sidebar_item(&mut self, item: SidebarItem) -> KeyAction {
+        self.view.sidebar_focused = false;
+        self.view.sidebar_drawer_open = false;
+        self.sidebar_item_action(item)
+    }
+
     fn jump_in_list(&mut self, code: KeyCode) -> Option<KeyAction> {
         if self.view.queue_visible
             && self.view.queue_focused
@@ -6175,14 +6218,21 @@ impl Client {
             }
             return Some(KeyAction::Continue);
         }
-        if self.view.sidebar_visible
+        if (self.view.sidebar_visible || self.view.sidebar_drawer_open)
             && self.view.sidebar_focused
             && self.view.overlay.is_none()
             && self.view.popup.is_none()
         {
-            let len = SidebarItem::all(self.view.is_offline).len();
-            if len > 0 {
-                self.view.sidebar_selected = jump_target(code, self.view.sidebar_selected, len, 10);
+            let items = SidebarItem::all(self.view.is_offline);
+            let prev = self.view.sidebar_selected;
+            if !items.is_empty() {
+                self.view.sidebar_selected =
+                    jump_target(code, self.view.sidebar_selected, items.len(), 10);
+            }
+            if !self.view.sidebar_drawer_open && self.view.sidebar_selected != prev {
+                if let Some(&item) = items.get(self.view.sidebar_selected) {
+                    return Some(self.sidebar_item_action(item));
+                }
             }
             return Some(KeyAction::Continue);
         }
@@ -7754,7 +7804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn modern_sidebar_keyboard_navigation_activates_tab_and_category() {
+    async fn modern_sidebar_keyboard_navigation_live_switches_on_wide_screen() {
         let mut client = test_client(&DaemonSnapshot {
             screen: Screen::Main,
             active_tab: ActiveTab::Search,
@@ -7765,27 +7815,74 @@ mod tests {
         assert!(client.view.sidebar_visible);
         assert!(!client.view.sidebar_focused);
 
-        // Tab focuses sidebar at current item (Search = index 0).
+        // Tab focuses the docked sidebar at current item (Search = index 0).
         client.handle_key(KeyEvent::from(KeyCode::Tab));
         assert!(client.view.sidebar_focused);
         assert_eq!(client.view.sidebar_selected, 0);
 
-        // Move down to Favorites > RecentlyPlayed (index 1) then Tracks (index 2).
-        client.handle_key(KeyEvent::from(KeyCode::Down));
-        client.handle_key(KeyEvent::from(KeyCode::Down));
-        assert_eq!(client.view.sidebar_selected, 2);
-
-        // Enter switches to Favorites + Tracks in one step and returns focus to content.
-        let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
-        assert!(!client.view.sidebar_focused);
+        // Moving Down immediately switches the page (without needing Enter)
+        // while keeping keyboard focus inside the sidebar.
+        let down1 = client.handle_key(KeyEvent::from(KeyCode::Down));
+        assert!(client.view.sidebar_focused);
+        assert_eq!(client.view.sidebar_selected, 1);
         assert!(matches!(
-            action,
+            down1,
+            KeyAction::MultiCommand(cmds)
+                if matches!(
+                    cmds.as_slice(),
+                    [Command::SetTab { tab: ActiveTab::Favorites }, Command::SetCategory { index: 0 }]
+                )
+        ));
+
+        let down2 = client.handle_key(KeyEvent::from(KeyCode::Down));
+        assert!(client.view.sidebar_focused);
+        assert_eq!(client.view.sidebar_selected, 2);
+        assert!(matches!(
+            down2,
             KeyAction::MultiCommand(cmds)
                 if matches!(
                     cmds.as_slice(),
                     [Command::SetTab { tab: ActiveTab::Favorites }, Command::SetCategory { index: 1 }]
                 )
         ));
+
+        // Enter returns focus to the content pane.
+        client.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(!client.view.sidebar_focused);
+    }
+
+    #[tokio::test]
+    async fn modern_search_blocks_category_switch_without_results_and_narrow_pages_show_sub_sections(
+    ) {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+
+        // Narrow Search with no results: Left/Right must not cycle Search categories.
+        let _ = drawn_text_sized(&mut client, 80, 24);
+        assert!(matches!(
+            client.handle_key(KeyEvent::from(KeyCode::Right)),
+            KeyAction::Continue
+        ));
+        assert!(matches!(
+            client.handle_key(KeyEvent::from(KeyCode::Left)),
+            KeyAction::Continue
+        ));
+
+        // Narrow Favorites page renders horizontal sub-sections just like before.
+        client.view.active_tab = ActiveTab::Favorites;
+        client.view.favorites_category = FavoritesCategory::Tracks;
+        let narrow_favs = drawn_text_sized(&mut client, 80, 24);
+        assert!(narrow_favs.contains(t().favorites_category_label(FavoritesCategory::Playlists)));
+        assert!(narrow_favs.contains(t().favorites_category_label(FavoritesCategory::Albums)));
+
+        // Wide docked Favorites hides the redundant horizontal sub-sections bar
+        // (they are already shown in the docked sidebar).
+        let _ = drawn_text_sized(&mut client, 120, 34);
+        assert!(client.view.has_docked_sidebar());
     }
 
     #[tokio::test]

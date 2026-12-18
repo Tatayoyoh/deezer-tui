@@ -20,25 +20,39 @@ pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
             "{} ({count})",
             s.offline_category_label(view.offline_category)
         );
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2), // Compact title + inline filter
-                Constraint::Min(3),    // Content table
-            ])
-            .split(area);
+        let (header_area, table_area) = if view.has_docked_sidebar() {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2), // Compact title + inline filter
+                    Constraint::Min(3),    // Content table
+                ])
+                .split(area);
+            (chunks[0], chunks[1])
+        } else {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(1), // Sub-sections bar on narrow/collapsed window
+                    Constraint::Length(2), // Compact title + inline filter
+                    Constraint::Min(3),    // Content table
+                ])
+                .split(area);
+            draw_category_menu(frame, view, chunks[0]);
+            (chunks[1], chunks[2])
+        };
 
         common::draw_compact_filter_header(
             frame,
             view,
-            chunks[0],
+            header_area,
             &title,
             &view.offline_filter_input,
             s.offline_filter_placeholder,
             view.offline_filter_typing,
             None,
         );
-        chunks[1]
+        table_area
     } else {
         let chunks = Layout::default()
             .direction(Direction::Vertical)

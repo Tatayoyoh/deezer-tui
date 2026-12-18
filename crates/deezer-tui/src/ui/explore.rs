@@ -8,7 +8,7 @@ use crate::theme::Theme;
 use crate::ui::{categories, common, moods, radio};
 
 pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
-    let content_area = if view.layout_mode.is_modern() {
+    let content_area = if view.has_docked_sidebar() {
         area
     } else {
         let chunks = Layout::default()

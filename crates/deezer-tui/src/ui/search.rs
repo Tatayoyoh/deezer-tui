@@ -66,7 +66,7 @@ pub fn draw(frame: &mut Frame, view: &mut ViewState, area: Rect) {
     let has_results = !view.search_display.is_empty() || view.search_loading;
 
     if view.layout_mode.is_modern() {
-        if has_results {
+        if !view.search_display.is_empty() {
             let pill_rows = wrap_search_category_pills(area.width);
             let cat_h = pill_rows.len() as u16;
             let chunks = Layout::default()
