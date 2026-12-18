@@ -9,23 +9,56 @@ use crate::ui::common;
 use crate::ui::common::{shortcut_hint, shortcut_line, track_status, STATUS_WIDTH};
 
 pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // Category menu
-            Constraint::Length(1), // Spacer
-            Constraint::Length(3), // Filter input
-            Constraint::Min(3),    // Content table
-        ])
-        .split(area);
+    let table_area = if view.layout_mode.is_modern() {
+        let s = t();
+        let count = match view.offline_category {
+            OfflineCategory::Tracks => view.offline_tracks_filtered().len(),
+            OfflineCategory::Albums => view.offline_albums_filtered().len(),
+            OfflineCategory::Playlists => view.offline_playlists_filtered().len(),
+        };
+        let title = format!(
+            "{} ({count})",
+            s.offline_category_label(view.offline_category)
+        );
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(2), // Compact title + inline filter
+                Constraint::Min(3),    // Content table
+            ])
+            .split(area);
 
-    draw_category_menu(frame, view, chunks[0]);
-    draw_filter_input(frame, view, chunks[2]);
+        common::draw_compact_filter_header(
+            frame,
+            view,
+            chunks[0],
+            &title,
+            &view.offline_filter_input,
+            s.offline_filter_placeholder,
+            view.offline_filter_typing,
+            None,
+        );
+        chunks[1]
+    } else {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // Category menu
+                Constraint::Length(1), // Spacer
+                Constraint::Length(3), // Filter input
+                Constraint::Min(3),    // Content table
+            ])
+            .split(area);
+
+        draw_category_menu(frame, view, chunks[0]);
+        draw_filter_input(frame, view, chunks[2]);
+        chunks[3]
+    };
 
     match view.offline_category {
-        OfflineCategory::Tracks => draw_tracks_table(frame, view, chunks[3]),
-        OfflineCategory::Albums => draw_albums_table(frame, view, chunks[3]),
-        OfflineCategory::Playlists => draw_playlists_table(frame, view, chunks[3]),
+        OfflineCategory::Tracks => draw_tracks_table(frame, view, table_area),
+        OfflineCategory::Albums => draw_albums_table(frame, view, table_area),
+        OfflineCategory::Playlists => draw_playlists_table(frame, view, table_area),
     }
 }
 
@@ -143,6 +176,15 @@ fn draw_tracks_table(frame: &mut Frame, view: &ViewState, area: Rect) {
         s.offline_category_label(OfflineCategory::Tracks),
         filtered.len()
     );
+    let modern = view.layout_mode.is_modern();
+    let block = if modern {
+        Block::default().borders(Borders::NONE)
+    } else {
+        Block::default()
+            .borders(Borders::NONE)
+            .title(title)
+            .title_style(Theme::title())
+    };
     let table = Table::new(
         rows,
         [
@@ -154,19 +196,18 @@ fn draw_tracks_table(frame: &mut Frame, view: &ViewState, area: Rect) {
         ],
     )
     .header(header)
-    .block(
-        Block::default()
-            .borders(Borders::NONE)
-            .title(title)
-            .title_style(Theme::title()),
-    )
-    .row_highlight_style(Theme::highlight())
+    .block(block)
+    .row_highlight_style(if view.sidebar_focused || view.queue_focused {
+        Style::default()
+    } else {
+        Theme::highlight()
+    })
     .highlight_symbol("");
     let mut table_state = view.table_state(RowsKind::Tab, selected);
     frame.render_stateful_widget(table, area, &mut table_state);
     view.record_rows(
         area,
-        2, // title + header
+        if modern { 1 } else { 2 }, // header only in modern, title + header in classic
         table_state.offset(),
         filtered.len(),
         RowsKind::Tab,
@@ -289,7 +330,11 @@ fn render_list(
             .title_style(Theme::title())
             .title_top(hint.alignment(Alignment::Right)),
     )
-    .row_highlight_style(Theme::highlight())
+    .row_highlight_style(if view.sidebar_focused || view.queue_focused {
+        Style::default()
+    } else {
+        Theme::highlight()
+    })
     .highlight_symbol("> ");
 
     let mut table_state = view.table_state(RowsKind::Tab, view.offline_list_selected());

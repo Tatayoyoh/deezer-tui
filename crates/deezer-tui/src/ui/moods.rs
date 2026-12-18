@@ -48,7 +48,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
                 .title(s.explore_cat_moods)
                 .title_style(Theme::title()),
         )
-        .row_highlight_style(Theme::highlight())
+        .row_highlight_style(if view.sidebar_focused || view.queue_focused {
+            Style::default()
+        } else {
+            Theme::highlight()
+        })
         .highlight_symbol("> ");
 
     let mut table_state = view.table_state(RowsKind::Tab, view.moods_selected);

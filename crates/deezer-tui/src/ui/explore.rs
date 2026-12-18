@@ -8,21 +8,26 @@ use crate::theme::Theme;
 use crate::ui::{categories, common, moods, radio};
 
 pub fn draw(frame: &mut Frame, view: &ViewState, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // Sub-category menu
-            Constraint::Min(3),    // Sub-category content
-        ])
-        .split(area);
+    let content_area = if view.layout_mode.is_modern() {
+        area
+    } else {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // Sub-category menu
+                Constraint::Min(3),    // Sub-category content
+            ])
+            .split(area);
 
-    draw_category_menu(frame, view, chunks[0]);
+        draw_category_menu(frame, view, chunks[0]);
+        chunks[1]
+    };
 
     match view.explore_category {
-        ExploreCategory::Moods => moods::draw(frame, view, chunks[1]),
-        ExploreCategory::Categories => categories::draw(frame, view, chunks[1]),
-        ExploreCategory::Radios => radio::draw(frame, view, chunks[1]),
-        ExploreCategory::Discovery => draw_discovery(frame, view, chunks[1]),
+        ExploreCategory::Moods => moods::draw(frame, view, content_area),
+        ExploreCategory::Categories => categories::draw(frame, view, content_area),
+        ExploreCategory::Radios => radio::draw(frame, view, content_area),
+        ExploreCategory::Discovery => draw_discovery(frame, view, content_area),
     }
 }
 
@@ -77,7 +82,11 @@ fn draw_discovery(frame: &mut Frame, view: &ViewState, area: Rect) {
     )
     .header(Row::new([s.header_album, s.header_artist, s.discovery_date]).style(Theme::dim()))
     .block(block)
-    .row_highlight_style(Theme::highlight())
+    .row_highlight_style(if view.sidebar_focused || view.queue_focused {
+        Style::default()
+    } else {
+        Theme::highlight()
+    })
     .highlight_symbol("> ");
 
     let mut table_state = view.table_state(RowsKind::Tab, view.new_releases_selected);
