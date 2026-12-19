@@ -1041,7 +1041,7 @@ static EN: Strings = Strings {
     no_album_info: "No album info available",
     daemon_disconnected: "Daemon disconnected",
     detach_message:
-        "deezer-tui: music continues in background. Run \"deezer-tui\" to restore the player.",
+        "deezer-tui: app sent in background. Open again with \"deezer-tui\" to restore. Use Ctrl+Q or \"deezer-tui -q\" to quit.",
 
     status_fetching_key: "Fetching decryption key...",
     status_loading_mix: "Loading mix...",
@@ -1427,7 +1427,7 @@ static FR: Strings = Strings {
     link_copied: "Lien copié dans le presse-papiers !",
     no_album_info: "Aucune info d'album disponible",
     daemon_disconnected: "Démon déconnecté",
-    detach_message: "deezer-tui : la musique continue en arrière-plan. Lancez \"deezer-tui\" pour restaurer le lecteur.",
+    detach_message: "deezer-tui : application envoyée en arrière-plan. Relancez \"deezer-tui\" pour restaurer. Utilisez Ctrl+Q ou \"deezer-tui -q\" pour quitter.",
 
     status_fetching_key: "Récupération de la clé de déchiffrement...",
     status_loading_mix: "Chargement du mix...",
@@ -1813,7 +1813,7 @@ static ES: Strings = Strings {
     link_copied: "¡Enlace copiado al portapapeles!",
     no_album_info: "No hay info del álbum disponible",
     daemon_disconnected: "Demonio desconectado",
-    detach_message: "deezer-tui: la música sigue en segundo plano. Ejecuta \"deezer-tui\" para restaurar el reproductor.",
+    detach_message: "deezer-tui: aplicación enviada a segundo plano. Abre de nuevo \"deezer-tui\" para restaurar. Usa Ctrl+Q o \"deezer-tui -q\" para salir.",
 
     status_fetching_key: "Obteniendo clave de descifrado...",
     status_loading_mix: "Cargando mix...",
@@ -2199,7 +2199,7 @@ static PT: Strings = Strings {
     link_copied: "Link copiado para a área de transferência!",
     no_album_info: "Nenhuma info do álbum disponível",
     daemon_disconnected: "Daemon desconectado",
-    detach_message: "deezer-tui: a música continua em segundo plano. Execute \"deezer-tui\" para restaurar o player.",
+    detach_message: "deezer-tui: aplicativo enviado para segundo plano. Abra novamente \"deezer-tui\" para restaurar. Use Ctrl+Q ou \"deezer-tui -q\" para sair.",
 
     status_fetching_key: "Obtendo chave de descriptografia...",
     status_loading_mix: "Carregando mix...",
@@ -2585,7 +2585,7 @@ static DE: Strings = Strings {
     link_copied: "Link in die Zwischenablage kopiert!",
     no_album_info: "Keine Album-Info verfügbar",
     daemon_disconnected: "Daemon getrennt",
-    detach_message: "deezer-tui: Musik läuft im Hintergrund weiter. Starte \"deezer-tui\" um den Player wiederherzustellen.",
+    detach_message: "deezer-tui: App in den Hintergrund gesendet. Öffne \"deezer-tui\" erneut zum Wiederherstellen. Nutze Ctrl+Q oder \"deezer-tui -q\" zum Beenden.",
 
     status_fetching_key: "Entschlüsselungsschlüssel wird abgerufen...",
     status_loading_mix: "Mix wird geladen...",

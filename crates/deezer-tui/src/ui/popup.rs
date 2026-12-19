@@ -751,7 +751,7 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         (Some("m"), s.help_start_mix),
         (Some("g"), s.help_shuffle_favorites),
         (Some("Ctrl+Q"), s.help_quit),
-        (Some("Ctrl+Z"), s.help_detach),
+        (Some("Ctrl+Z / Ctrl+C"), s.help_detach),
     ];
     // Vim keys turn l into "right": the focused track is liked from its `x` menu.
     if view.vim_keys {

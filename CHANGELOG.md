@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 - Quick-jump command palette (`Ctrl+P`): fuzzy search across sections, playlists, and quick actions in both Modern and Classic layouts
 - Seasonal Christmas snowfall in the central background during December (automatically off on January 1st; toggleable in Settings)
 
+### Fixed
+- Clarify the message shown when detaching to background (`Ctrl+C` / `Ctrl+Z`) so `Ctrl+Q` and `deezer-tui -q` are easy to discover (#46)
+
 ## [1.22.0] - 2026-12-06
 
 ### Added

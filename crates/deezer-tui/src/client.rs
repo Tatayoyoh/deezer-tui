@@ -2519,6 +2519,7 @@ impl Client {
         // Main client loop
         let mut running = true;
         let mut send_shutdown = false;
+        let mut detached = false;
         let mut update_check_done = !update_check;
         let mut prev_over_image = false;
         let mut saved_memory = self.view.memory();
@@ -2572,6 +2573,7 @@ impl Client {
                         running = false;
                     }
                     KeyAction::Detach => {
+                        detached = true;
                         running = false;
                     }
                     KeyAction::SendCommand(cmd) => {
@@ -2784,7 +2786,7 @@ impl Client {
 
         if send_shutdown {
             let _ = self.send_cmd(&Command::Shutdown).await;
-        } else {
+        } else if detached {
             eprintln!("{}", t().detach_message);
         }
 

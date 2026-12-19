@@ -42,7 +42,7 @@ Deezer TUI ships with a responsive **Modern** layout tailored to both small and 
   * On wide screens, navigate sections live from the sidebar (`Tab` to focus, `Ctrl+B` to pin or collapse).
   * On narrow screens, `Tab` opens a full-height overlay drawer with single-letter jump shortcuts.
 * **Command palette** (`Ctrl+P`): fuzzy-search across sections, playlists, and quick actions from anywhere.
-* **Docked waiting list** (`w`): opens side-by-side on wide screens, or as a popup on compact terminals.V
+* **Docked waiting list** (`w`): opens side-by-side on wide screens, or as a popup on compact terminals.
 
 Prefer the original horizontal tabs? Switch back to the **Classic** layout anytime in Settings (`Ctrl+O`) → Layout.
 
@@ -76,7 +76,8 @@ Prefer the original horizontal tabs? Switch back to the **Classic** layout anyti
 * Docked / popup waiting list [`w`]
 * Clear search or filter input [`Alt+Backspace`]
 * Settings [`Ctrl+O`] or `Esc` on main window
-* Background mode [`Ctrl+Z`]
+* Background mode [`Ctrl+Z`] / [`Ctrl+C`]
+* Quit and stop playback [`Ctrl+Q`] (or `deezer-tui -q`)
 * Deezer Flow [`f`]
 * Mix inspired by the focused track, or the playing one [`m`]
 * Like the focused element [`l`]
