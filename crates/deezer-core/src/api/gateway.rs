@@ -8,34 +8,28 @@ use super::models::{
 };
 use super::DeezerClient;
 
-const GW_LIGHT_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
 const AUTH_JWT_URL: &str = "https://auth.deezer.com/login/arl?jo=p&rto=c&i=c";
 const PIPE_GRAPHQL_URL: &str = "https://pipe.deezer.com/api";
 
 impl DeezerClient {
-    fn api_token(&self) -> Result<&str, DeezerError> {
-        self.session
-            .as_ref()
-            .map(|s| s.api_token.as_str())
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))
+    fn api_token(&self) -> Result<String, DeezerError> {
+        Ok(self.require_session()?.api_token)
     }
 
-    /// Call a gateway API method.
-    pub(super) async fn gw_call(
+    /// Single gw-light POST round-trip with an explicit `api_token`.
+    pub(super) async fn gw_post_once(
         &self,
         method: &str,
-        params: serde_json::Value,
+        params: &serde_json::Value,
+        api_token: &str,
     ) -> Result<serde_json::Value, DeezerError> {
-        let api_token = self.api_token()?;
-        let url =
-            format!("{GW_LIGHT_URL}?method={method}&input=3&api_version=1.0&api_token={api_token}");
-
-        debug!(method, "Gateway API call");
+        let gw_url = self.gw_light_url();
+        let url = format!("{gw_url}?method={method}&input=3&api_version=1.0&api_token={api_token}");
 
         let resp = self
             .http
             .post(&url)
-            .json(&params)
+            .json(params)
             .send()
             .await
             .map_err(|e| DeezerError::Http(e.to_string()))?;
@@ -52,6 +46,40 @@ impl DeezerClient {
             }
         }
 
+        Ok(body)
+    }
+
+    /// Post to gw-light, refreshing the session token and retrying once if
+    /// Deezer rejects the cached `api_token` with `VALID_TOKEN_REQUIRED` (#47).
+    async fn gw_post(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, DeezerError> {
+        let api_token = self.api_token()?;
+        match self.gw_post_once(method, params, &api_token).await {
+            Err(ref e) if is_stale_api_token(e) => {
+                debug!(
+                    method,
+                    error = %e,
+                    "Gateway rejected api_token; refreshing session and retrying once"
+                );
+                let fresh_token = self.refresh_gw_session(&api_token).await?;
+                self.gw_post_once(method, params, &fresh_token).await
+            }
+            other => other,
+        }
+    }
+
+    /// Call a gateway API method.
+    pub(super) async fn gw_call(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, DeezerError> {
+        debug!(method, "Gateway API call");
+        let body = self.gw_post(method, &params).await?;
+
         body.get("results")
             .cloned()
             .ok_or_else(|| DeezerError::Api("Missing 'results' in response".into()))
@@ -63,31 +91,8 @@ impl DeezerClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<(), DeezerError> {
-        let api_token = self.api_token()?;
-        let url =
-            format!("{GW_LIGHT_URL}?method={method}&input=3&api_version=1.0&api_token={api_token}");
-
         debug!(method, "Gateway API call (void)");
-
-        let resp = self
-            .http
-            .post(&url)
-            .json(&params)
-            .send()
-            .await
-            .map_err(|e| DeezerError::Http(e.to_string()))?;
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| DeezerError::Http(e.to_string()))?;
-
-        if let Some(error) = body.get("error") {
-            if !error.as_object().map_or(true, |o| o.is_empty()) {
-                return Err(DeezerError::Api(error.to_string()));
-            }
-        }
-
+        self.gw_post(method, &params).await?;
         Ok(())
     }
 
@@ -187,10 +192,7 @@ impl DeezerClient {
 
     /// Get the user's favorite (loved) tracks.
     pub async fn get_favorites(&self) -> Result<Vec<TrackData>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let params = json!({
             "user_id": session.user_id,
@@ -340,10 +342,7 @@ impl DeezerClient {
 
     /// Get favorite artists via the public API.
     pub async fn get_favorite_artists(&self) -> Result<Vec<DisplayItem>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let url = format!(
             "https://api.deezer.com/user/{}/artists?limit=2000",
@@ -395,10 +394,7 @@ impl DeezerClient {
 
     /// Get favorite albums via the public API.
     pub async fn get_favorite_albums(&self) -> Result<Vec<DisplayItem>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let url = format!(
             "https://api.deezer.com/user/{}/albums?limit=2000",
@@ -465,10 +461,7 @@ impl DeezerClient {
     /// so every private playlist is silently absent from its response even
     /// when the request carries a valid session.
     async fn fetch_profile_playlists(&self) -> Result<Vec<serde_json::Value>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let params = json!({
             "user_id": session.user_id,
@@ -517,10 +510,7 @@ impl DeezerClient {
         }
 
         // Fallback: profile page listening_history tab (data grouped by day).
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
         let params = json!({
             "user_id": session.user_id,
             "tab": "listening_history",
@@ -582,10 +572,7 @@ impl DeezerClient {
 
     /// Get followed users/profiles via the public API.
     pub async fn get_following(&self) -> Result<Vec<DisplayItem>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let url = format!(
             "https://api.deezer.com/user/{}/followings?limit=2000",
@@ -762,12 +749,7 @@ impl DeezerClient {
 
     /// Get user playlists as raw PlaylistData (for playlist picker).
     pub async fn get_user_playlists_raw(&self) -> Result<Vec<PlaylistData>, DeezerError> {
-        let owner_id = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?
-            .user_id
-            .to_string();
+        let owner_id = self.require_session()?.user_id.to_string();
 
         let all = self.fetch_profile_playlists().await?;
 
@@ -893,7 +875,7 @@ impl DeezerClient {
         // Fetch full track data via gw-light (includes TRACK_TOKEN)
         let track_id_refs: Vec<&str> = track_ids.iter().map(|s| s.as_str()).collect();
         let tracks = if !track_id_refs.is_empty() {
-            self.get_tracks(&track_id_refs).await.unwrap_or_default()
+            self.get_tracks(&track_id_refs).await?
         } else {
             Vec::new()
         };
@@ -971,7 +953,7 @@ impl DeezerClient {
 
         let track_id_refs: Vec<&str> = track_ids.iter().map(|s| s.as_str()).collect();
         let top_tracks = if !track_id_refs.is_empty() {
-            self.get_tracks(&track_id_refs).await.unwrap_or_default()
+            self.get_tracks(&track_id_refs).await?
         } else {
             Vec::new()
         };
@@ -1226,7 +1208,7 @@ impl DeezerClient {
             Vec::new()
         } else {
             let refs: Vec<&str> = track_ids.iter().map(String::as_str).collect();
-            self.get_tracks(&refs).await.unwrap_or_default()
+            self.get_tracks(&refs).await?
         };
 
         // Albums: parse public API format manually (lowercase, nested artist).
@@ -1589,10 +1571,7 @@ impl DeezerClient {
 
     /// Get the user's personalized Flow (Deezer Flow).
     pub async fn get_flow(&self) -> Result<Vec<TrackData>, DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let params = json!({ "user_id": session.user_id });
         let results = self.gw_call("radio.getUserRadio", params).await?;
@@ -1868,6 +1847,17 @@ fn parse_chart_playlist(v: &serde_json::Value) -> Option<super::models::Playlist
     })
 }
 
+/// True when gw-light rejected the CSRF `api_token` (e.g. after hours of daemon
+/// uptime or system sleep). Deezer returns an error object containing the
+/// `VALID_TOKEN_REQUIRED` key, such as `{"VALID_TOKEN_REQUIRED":"Invalid CSRF token"}`.
+/// Kept narrow on purpose so unrelated gateway errors are never retried.
+fn is_stale_api_token(err: &DeezerError) -> bool {
+    match err {
+        DeezerError::Api(msg) => msg.contains("VALID_TOKEN_REQUIRED"),
+        _ => false,
+    }
+}
+
 /// True for the errors a fresh JWT can plausibly resolve.
 ///
 /// Deezer reports an expired pipe.deezer.com token as a GraphQL error message
@@ -1891,8 +1881,9 @@ fn is_stale_jwt(err: &DeezerError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_all_results, is_stale_jwt};
-    use crate::api::models::{AlbumData, DeezerError, DisplayItem, ItemKind};
+    use super::{build_all_results, is_stale_api_token, is_stale_jwt};
+    use crate::api::auth::Session;
+    use crate::api::models::{DeezerError, ItemKind};
     use crate::api::DeezerClient;
 
     /// Live tests read the ARL from the environment so no token is committed.
@@ -1952,6 +1943,322 @@ mod tests {
         assert!(!is_stale_jwt(&DeezerError::Auth(
             "Not authenticated".into()
         )));
+    }
+
+    #[test]
+    fn stale_api_token_is_detected_from_gateway_error() {
+        assert!(is_stale_api_token(&DeezerError::Api(
+            r#"{"VALID_TOKEN_REQUIRED":"Invalid CSRF token"}"#.into()
+        )));
+        assert!(!is_stale_api_token(&DeezerError::Api(
+            r#"{"DATA_ERROR":"not found"}"#.into()
+        )));
+        assert!(!is_stale_api_token(&DeezerError::Http(
+            "VALID_TOKEN_REQUIRED".into()
+        )));
+        assert!(!is_stale_api_token(&DeezerError::Auth(
+            "Not authenticated".into()
+        )));
+    }
+
+    /// Tiny HTTP/1.1 mock gateway server for testing `gw_call` token refresh.
+    async fn spawn_mock_gateway<F>(handler: F) -> String
+    where
+        F: Fn(&str, &str) -> serde_json::Value + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = std::sync::Arc::new(handler);
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = match stream.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+                    let mut method = "";
+                    let mut token = "";
+                    for pair in query.split('&') {
+                        if let Some((k, v)) = pair.split_once('=') {
+                            match k {
+                                "method" => method = v,
+                                "api_token" => token = v,
+                                _ => {}
+                            }
+                        }
+                    }
+                    let body = handler(method, token).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        format!("http://{addr}/ajax/gw-light.php")
+    }
+
+    fn mock_user_data_resp(
+        user_id: u64,
+        api_token: &str,
+        license_token: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "error": [],
+            "results": {
+                "checkForm": api_token,
+                "USER": {
+                    "USER_ID": user_id,
+                    "BLOG_NAME": format!("User {user_id}"),
+                    "OPTIONS": { "license_token": license_token }
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn gw_call_refreshes_expired_api_token_and_retries_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let refresh_count = Arc::new(AtomicUsize::new(0));
+        let rc = Arc::clone(&refresh_count);
+        let url = spawn_mock_gateway(move |method, token| match method {
+            "deezer.getUserData" => {
+                rc.fetch_add(1, Ordering::SeqCst);
+                mock_user_data_resp(42, "fresh-csrf", "fresh-license")
+            }
+            "song.getListData" if token == "stale-csrf" => serde_json::json!({
+                "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                "results": {}
+            }),
+            "song.getListData" if token == "fresh-csrf" => serde_json::json!({
+                "error": [],
+                "results": { "data": [{ "SNG_ID": "1", "SNG_TITLE": "OK" }] }
+            }),
+            "favorite_song.add" if token == "stale-csrf" => serde_json::json!({
+                "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                "results": {}
+            }),
+            "favorite_song.add" if token == "fresh-csrf" => serde_json::json!({
+                "error": [],
+                "results": true
+            }),
+            _ => serde_json::json!({ "error": { "UNEXPECTED": method }, "results": {} }),
+        })
+        .await;
+
+        let mut client = DeezerClient::new().unwrap();
+        client.gw_light_url_override = Some(url);
+        client.set_session(Some(Session {
+            api_token: "stale-csrf".into(),
+            license_token: "old-license".into(),
+            user_id: 42,
+            user_name: "User 42".into(),
+        }));
+
+        // 1. gw_call recovers from VALID_TOKEN_REQUIRED and updates both tokens.
+        let res = client
+            .gw_call("song.getListData", serde_json::json!({ "sng_ids": [1] }))
+            .await
+            .expect("gw_call should succeed after refreshing token");
+        assert_eq!(res["data"][0]["SNG_ID"], "1");
+        let session = client.session().unwrap();
+        assert_eq!(session.api_token, "fresh-csrf");
+        assert_eq!(session.license_token, "fresh-license");
+        assert_eq!(refresh_count.load(Ordering::SeqCst), 1);
+
+        // 2. gw_call_void also refreshes on VALID_TOKEN_REQUIRED.
+        client.set_session(Some(Session {
+            api_token: "stale-csrf".into(),
+            license_token: "old-license".into(),
+            user_id: 42,
+            user_name: "User 42".into(),
+        }));
+        client
+            .gw_call_void("favorite_song.add", serde_json::json!({ "SNG_ID": 1 }))
+            .await
+            .expect("gw_call_void should succeed after refreshing token");
+        assert_eq!(refresh_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn gw_call_retries_at_most_once_when_token_stays_rejected() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let cc = Arc::clone(&call_count);
+        let url = spawn_mock_gateway(move |method, _token| match method {
+            "deezer.getUserData" => mock_user_data_resp(42, "still-bad", "lic"),
+            _ => {
+                cc.fetch_add(1, Ordering::SeqCst);
+                serde_json::json!({
+                    "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                    "results": {}
+                })
+            }
+        })
+        .await;
+
+        let mut client = DeezerClient::new().unwrap();
+        client.gw_light_url_override = Some(url);
+        client.set_session(Some(Session {
+            api_token: "bad-1".into(),
+            license_token: "lic".into(),
+            user_id: 42,
+            user_name: "User 42".into(),
+        }));
+
+        let err = client
+            .gw_call("deezer.pageProfile", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(is_stale_api_token(&err));
+        assert_eq!(call_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn gw_refresh_reselects_family_profile_when_sid_expires() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let switched = Arc::new(AtomicBool::new(false));
+        let sw = Arc::clone(&switched);
+        let url = spawn_mock_gateway(move |method, token| match method {
+            "deezer.getUserData" => {
+                if sw.load(Ordering::SeqCst) {
+                    mock_user_data_resp(20, "profile-csrf", "profile-lic")
+                } else {
+                    // Simulates an expired `sid` falling back to the admin account.
+                    mock_user_data_resp(10, "admin-csrf", "admin-lic")
+                }
+            }
+            "user.loginMulti" if token == "admin-csrf" => {
+                sw.store(true, Ordering::SeqCst);
+                serde_json::json!({ "error": [], "results": true })
+            }
+            "deezer.pageProfile" if token == "profile-csrf" => serde_json::json!({
+                "error": [],
+                "results": { "OK": true }
+            }),
+            "deezer.pageProfile" => serde_json::json!({
+                "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                "results": {}
+            }),
+            _ => serde_json::json!({ "error": { "UNEXPECTED": method }, "results": {} }),
+        })
+        .await;
+
+        let mut client = DeezerClient::new().unwrap();
+        client.gw_light_url_override = Some(url);
+        client.profile_auth = Some((20, "test-arl".into()));
+        client.set_session(Some(Session {
+            api_token: "expired-profile-csrf".into(),
+            license_token: "old-lic".into(),
+            user_id: 20,
+            user_name: "Child".into(),
+        }));
+
+        let res = client
+            .gw_call("deezer.pageProfile", serde_json::json!({}))
+            .await
+            .expect("Family profile should re-select and retry");
+        assert_eq!(res["OK"], true);
+        let session = client.session().unwrap();
+        assert_eq!(session.user_id, 20);
+        assert_eq!(session.api_token, "profile-csrf");
+    }
+
+    #[tokio::test]
+    async fn gw_refresh_never_switches_family_profile_to_admin_on_rejected_switch() {
+        let url = spawn_mock_gateway(move |method, _token| match method {
+            "deezer.getUserData" => mock_user_data_resp(10, "admin-csrf", "admin-lic"),
+            "user.loginMulti" => serde_json::json!({ "error": [], "results": true }),
+            "deezer.pageProfile" => serde_json::json!({
+                "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                "results": {}
+            }),
+            _ => serde_json::json!({ "error": { "UNEXPECTED": method }, "results": {} }),
+        })
+        .await;
+
+        let mut client = DeezerClient::new().unwrap();
+        client.gw_light_url_override = Some(url);
+        client.profile_auth = Some((20, "test-arl".into()));
+        client.set_session(Some(Session {
+            api_token: "expired-profile-csrf".into(),
+            license_token: "old-lic".into(),
+            user_id: 20,
+            user_name: "Child".into(),
+        }));
+
+        let err = client
+            .gw_call("deezer.pageProfile", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DeezerError::Auth(_)));
+        // Session must remain on profile 20, never overwritten with admin 10.
+        assert_eq!(client.session().unwrap().user_id, 20);
+    }
+
+    #[tokio::test]
+    async fn concurrent_gw_calls_share_a_single_token_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let refresh_count = Arc::new(AtomicUsize::new(0));
+        let rc = Arc::clone(&refresh_count);
+        let url = spawn_mock_gateway(move |method, token| match method {
+            "deezer.getUserData" => {
+                rc.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                mock_user_data_resp(42, "fresh-csrf", "fresh-lic")
+            }
+            "song.getData" if token == "fresh-csrf" => serde_json::json!({
+                "error": [],
+                "results": { "SNG_ID": "1" }
+            }),
+            "song.getData" => serde_json::json!({
+                "error": { "VALID_TOKEN_REQUIRED": "Invalid CSRF token" },
+                "results": {}
+            }),
+            _ => serde_json::json!({ "error": { "UNEXPECTED": method }, "results": {} }),
+        })
+        .await;
+
+        let mut client = DeezerClient::new().unwrap();
+        client.gw_light_url_override = Some(url);
+        client.set_session(Some(Session {
+            api_token: "stale-csrf".into(),
+            license_token: "old-lic".into(),
+            user_id: 42,
+            user_name: "User 42".into(),
+        }));
+
+        let (r1, r2) = tokio::join!(
+            client.gw_call("song.getData", serde_json::json!({ "sng_id": "1" })),
+            client.gw_call("song.getData", serde_json::json!({ "sng_id": "2" })),
+        );
+        assert!(r1.is_ok());
+        assert!(r2.is_ok());
+        assert_eq!(refresh_count.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

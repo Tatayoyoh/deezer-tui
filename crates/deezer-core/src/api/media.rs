@@ -14,10 +14,7 @@ impl DeezerClient {
         track: &TrackData,
         quality: AudioQuality,
     ) -> Result<(String, AudioQuality), DeezerError> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| DeezerError::Auth("Not authenticated".into()))?;
+        let session = self.require_session()?;
 
         let track_token = track
             .track_token

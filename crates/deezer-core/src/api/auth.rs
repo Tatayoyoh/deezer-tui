@@ -3,7 +3,6 @@ use tracing::{debug, info, warn};
 use super::models::{DeezerError, FamilyProfile, UserData};
 use super::DeezerClient;
 
-const GW_LIGHT_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
 const DEEZER_URL: &str = "https://www.deezer.com";
 
 #[derive(Debug, Clone)]
@@ -31,7 +30,7 @@ impl DeezerClient {
         debug!(profile_id, "Authenticating with ARL token");
         let result = self.login_inner(arl, profile_id).await;
         if result.is_err() {
-            self.session = None;
+            self.set_session(None);
             self.profile_auth = None;
         }
         result
@@ -49,7 +48,7 @@ impl DeezerClient {
         let mut user_data = parse_user_data(&body, None)?;
         let family_admin = body["results"]["USER"]["MULTI_ACCOUNT"]["ENABLED"] == true
             && body["results"]["USER"]["MULTI_ACCOUNT"]["IS_SUB_ACCOUNT"] != true;
-        self.session = Some(session_from_data(&user_data));
+        self.set_session(Some(session_from_data(&user_data)));
 
         // List the profiles while the session is still the administrator's:
         // after the switch below it belongs to the selected profile.
@@ -77,7 +76,7 @@ impl DeezerClient {
             }
         }
         let session = session_from_data(&user_data);
-        self.session = Some(session.clone());
+        self.set_session(Some(session.clone()));
         // The selected profile's rights: what explains a missing quality or a
         // region-blocked track in a user's log.
         let options = &user_data.user.options;
@@ -106,15 +105,75 @@ impl DeezerClient {
         let results = self
             .gw_call("deezer.getChildAccounts", serde_json::json!({}))
             .await?;
-        selectable_profiles(results, self.session.as_ref().map(|s| s.user_id))
+        selectable_profiles(results, self.session().map(|s| s.user_id))
+    }
+
+    /// Refresh the gateway `api_token` (and `license_token`) via `deezer.getUserData`.
+    ///
+    /// Serialized behind `gw_refresh_lock` so concurrent callers that failed on
+    /// the same stale token trigger only one refresh. For Deezer Family
+    /// sub-profiles, if the `sid` cookie also expired and `getUserData` fell
+    /// back to the administrator account, re-selects the profile with
+    /// `user.loginMulti` so a refresh never silently switches accounts.
+    pub(crate) async fn refresh_gw_session(
+        &self,
+        failed_token: &str,
+    ) -> Result<String, DeezerError> {
+        let _guard = self.gw_refresh_lock.lock().await;
+
+        let current = self.require_session()?;
+        if current.api_token != failed_token && !current.api_token.is_empty() {
+            debug!("Gateway api_token already refreshed by another task");
+            return Ok(current.api_token);
+        }
+
+        debug!(
+            user_id = current.user_id,
+            "Refreshing expired gateway api_token"
+        );
+        let body = self.fetch_login_data().await?;
+        let mut user_data = parse_user_data(&body, None)?;
+
+        if user_data.user.user_id != current.user_id {
+            if let Some((profile_id, _)) = &self.profile_auth {
+                if *profile_id == current.user_id {
+                    debug!(
+                        profile_id = *profile_id,
+                        "Gateway session reset to Family admin; re-selecting profile"
+                    );
+                    self.gw_post_once(
+                        "user.loginMulti",
+                        &serde_json::json!({ "account_id": *profile_id }),
+                        &user_data.api_token,
+                    )
+                    .await?;
+                    let body = self.fetch_login_data().await?;
+                    user_data = parse_user_data(&body, Some(*profile_id))?;
+                } else {
+                    return Err(DeezerError::Auth(
+                        "Deezer did not select the requested Family profile".into(),
+                    ));
+                }
+            } else {
+                return Err(DeezerError::Auth(
+                    "Deezer session switched to an unexpected account".into(),
+                ));
+            }
+        }
+
+        let refreshed = session_from_data(&user_data);
+        let token = refreshed.api_token.clone();
+        self.set_session(Some(refreshed));
+        info!(user_id = current.user_id, "Refreshed gateway session token");
+        Ok(token)
     }
 
     async fn fetch_login_data(&self) -> Result<serde_json::Value, DeezerError> {
         // Call getUserData to validate the token and get session info.
         // The server will also set a session cookie (sid) in the response,
         // which the cookie jar will automatically store for subsequent calls.
-        let url =
-            format!("{GW_LIGHT_URL}?method=deezer.getUserData&input=3&api_version=1.0&api_token=");
+        let gw_url = self.gw_light_url();
+        let url = format!("{gw_url}?method=deezer.getUserData&input=3&api_version=1.0&api_token=");
 
         let resp = self
             .http

@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Seasonal Christmas snowfall in the central background during December (automatically off on January 1st; toggleable in Settings)
 
 ### Fixed
+- Renew expired Deezer gateway session tokens automatically instead of returning empty album/artist/category track lists and playlist errors after hours of uptime (#47)
 - Clarify the message shown when detaching to background (`Ctrl+C` / `Ctrl+Z`) so `Ctrl+Q` and `deezer-tui -q` are easy to discover (#46)
 
 ## [1.22.0] - 2026-12-06
