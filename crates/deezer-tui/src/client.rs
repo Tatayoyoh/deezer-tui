@@ -7907,11 +7907,14 @@ mod tests {
         assert!(collapsed.contains('›'));
         assert!(collapsed.contains("Tab"));
 
-        // Expand again, then shrink below SIDEBAR_MIN_TERMINAL_WIDTH: auto-collapses.
+        // Expand again, then shrink below SIDEBAR_MIN_TERMINAL_WIDTH: auto-collapses
+        // and omits the redundant `› Category` suffix on the top header line.
         client.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
         let narrow = drawn_text_sized(&mut client, 80, 24);
         assert!(!client.view.sidebar_visible);
-        assert!(narrow.contains('›'));
+        let narrow_top = narrow.lines().next().unwrap();
+        assert!(narrow_top.contains(t().tab_favorites.trim()));
+        assert!(!narrow_top.contains('›'));
     }
 
     #[tokio::test]

@@ -627,7 +627,10 @@ pub fn draw_breadcrumb(frame: &mut Frame, view: &ViewState, area: Rect) {
             ActiveTab::Downloads => s.tab_offline.trim(),
         }
     };
-    let sub_label = if view.is_offline {
+    let show_sub = area.width >= SIDEBAR_MIN_TERMINAL_WIDTH;
+    let sub_label = if !show_sub {
+        None
+    } else if view.is_offline {
         Some(s.offline_category_label(view.offline_category))
     } else {
         match view.active_tab {
@@ -638,6 +641,13 @@ pub fn draw_breadcrumb(frame: &mut Frame, view: &ViewState, area: Rect) {
         }
     };
 
+    let tab_style = if sub_label.is_some() {
+        Theme::dim()
+    } else {
+        Style::default()
+            .fg(Theme::text_color())
+            .add_modifier(Modifier::BOLD)
+    };
     let mut spans = vec![
         Span::styled(
             " ♪ ",
@@ -645,7 +655,7 @@ pub fn draw_breadcrumb(frame: &mut Frame, view: &ViewState, area: Rect) {
                 .fg(Theme::primary())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(tab_label, Theme::dim()),
+        Span::styled(tab_label, tab_style),
     ];
     if let Some(sub) = sub_label {
         spans.push(Span::styled(" › ", Theme::dim()));
