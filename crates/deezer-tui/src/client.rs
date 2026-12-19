@@ -59,6 +59,12 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Upper bound on the steps taken to walk a modal's cursor to a clicked option.
 const MAX_MODAL_OPTIONS: usize = 64;
 
+/// True when a key event clears the entire text input (`Alt+Backspace` or `Ctrl+U`).
+fn is_clear_input_key(key: KeyEvent) -> bool {
+    (key.code == KeyCode::Backspace && key.modifiers.contains(KeyModifiers::ALT))
+        || (key.code == KeyCode::Char('u') && key.modifiers.contains(KeyModifiers::CONTROL))
+}
+
 /// Settings rows: entries 0..=SETTINGS_QUIT, then, when the ARL can switch
 /// between Deezer Family profiles, a blank line, the "Family account" label
 /// and "Change profile". The two rows in between are not selectable.
@@ -1538,52 +1544,36 @@ impl ViewState {
 
     /// Focus the active tab's search or filter input — the `/` and `Ctrl+F`
     /// shortcuts, and clicking the input bar.
-    pub fn focus_filter_input(&mut self, clear: bool) {
+    /// Focus the active page's search or filter input without erasing existing text.
+    pub fn focus_filter_input(&mut self) {
         // An open playlist detail modal captures the filter shortcut for its
         // own track search instead of the tab underneath.
         if let Some(Overlay::PlaylistDetail { selected }) = self.overlay.as_mut() {
             *selected = 0;
             self.playlist_detail_filter_typing = true;
-            if clear {
-                self.playlist_detail_filter_input.clear();
-            }
             return;
         }
         match self.active_tab {
             ActiveTab::Search => {
-                // Keep any existing search text when focusing the search input.
                 self.input_mode = InputMode::Typing;
             }
             ActiveTab::Favorites => {
                 self.favorites_filter_typing = true;
-                if clear {
-                    self.favorites_filter_input.clear();
-                }
                 self.apply_favorites_filter();
             }
             ActiveTab::Explore => match self.explore_category {
                 ExploreCategory::Moods | ExploreCategory::Discovery => {}
                 ExploreCategory::Categories => {
                     self.genres_filter_typing = true;
-                    if clear {
-                        self.genres_filter_input.clear();
-                    }
                     self.apply_genres_filter();
                 }
                 ExploreCategory::Radios => {
                     self.radio_filter_typing = true;
-                    if clear {
-                        self.radio_filter_input.clear();
-                    }
                     self.apply_radio_filter();
                 }
             },
             ActiveTab::Downloads => {
                 self.offline_filter_typing = true;
-                if clear {
-                    self.offline_filter_input.clear();
-                    self.offline_filter_selected = 0;
-                }
             }
         }
     }
@@ -2869,7 +2859,7 @@ impl Client {
                 self.view.sidebar_focused = false;
                 self.view.sidebar_drawer_open = false;
                 self.view.queue_focused = false;
-                self.view.focus_filter_input(true);
+                self.view.focus_filter_input();
             }
             return KeyAction::Continue;
         }
@@ -2964,6 +2954,11 @@ impl Client {
                     self.view.login_cursor += 1;
                     KeyAction::Continue
                 }
+                _ if is_clear_input_key(key) => {
+                    self.view.login_input.clear();
+                    self.view.login_cursor = 0;
+                    KeyAction::Continue
+                }
                 KeyCode::Backspace => {
                     if self.view.login_cursor > 0 {
                         self.view.login_cursor -= 1;
@@ -3045,11 +3040,14 @@ impl Client {
                     }
                     return KeyAction::Continue;
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                _ if is_clear_input_key(key) => {
                     self.view.search_input.clear();
                     return KeyAction::Continue;
                 }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.search_input.push(c);
                     return KeyAction::Continue;
                 }
@@ -3064,15 +3062,24 @@ impl Client {
         // Favorites filter typing mode
         if self.view.favorites_filter_typing {
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Enter => {
                     self.view.favorites_filter_typing = false;
                     return KeyAction::Continue;
                 }
-                KeyCode::Enter => {
+                KeyCode::Tab | KeyCode::BackTab if self.view.layout_mode.is_modern() => {
                     self.view.favorites_filter_typing = false;
+                    self.focus_modern_sidebar();
                     return KeyAction::Continue;
                 }
-                KeyCode::Char(c) => {
+                _ if is_clear_input_key(key) => {
+                    self.view.favorites_filter_input.clear();
+                    self.view.apply_favorites_filter();
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.favorites_filter_input.push(c);
                     self.view.apply_favorites_filter();
                     return KeyAction::Continue;
@@ -3089,17 +3096,24 @@ impl Client {
         // Downloads filter typing mode
         if self.view.offline_filter_typing {
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Enter => {
                     self.view.offline_filter_typing = false;
+                    return KeyAction::Continue;
+                }
+                KeyCode::Tab | KeyCode::BackTab if self.view.layout_mode.is_modern() => {
+                    self.view.offline_filter_typing = false;
+                    self.focus_modern_sidebar();
+                    return KeyAction::Continue;
+                }
+                _ if is_clear_input_key(key) => {
                     self.view.offline_filter_input.clear();
                     self.view.offline_filter_selected = 0;
                     return KeyAction::Continue;
                 }
-                KeyCode::Enter => {
-                    self.view.offline_filter_typing = false;
-                    return KeyAction::Continue;
-                }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.offline_filter_input.push(c);
                     self.view.offline_filter_selected = 0;
                     return KeyAction::Continue;
@@ -3116,15 +3130,24 @@ impl Client {
         // Radio filter typing mode
         if self.view.radio_filter_typing {
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc | KeyCode::Enter => {
                     self.view.radio_filter_typing = false;
                     return KeyAction::Continue;
                 }
-                KeyCode::Enter => {
+                KeyCode::Tab | KeyCode::BackTab if self.view.layout_mode.is_modern() => {
                     self.view.radio_filter_typing = false;
+                    self.focus_modern_sidebar();
                     return KeyAction::Continue;
                 }
-                KeyCode::Char(c) => {
+                _ if is_clear_input_key(key) => {
+                    self.view.radio_filter_input.clear();
+                    self.view.apply_radio_filter();
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.radio_filter_input.push(c);
                     self.view.apply_radio_filter();
                     return KeyAction::Continue;
@@ -3145,7 +3168,20 @@ impl Client {
                     self.view.genres_filter_typing = false;
                     return KeyAction::Continue;
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Tab | KeyCode::BackTab if self.view.layout_mode.is_modern() => {
+                    self.view.genres_filter_typing = false;
+                    self.focus_modern_sidebar();
+                    return KeyAction::Continue;
+                }
+                _ if is_clear_input_key(key) => {
+                    self.view.genres_filter_input.clear();
+                    self.view.apply_genres_filter();
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.genres_filter_input.push(c);
                     self.view.apply_genres_filter();
                     return KeyAction::Continue;
@@ -3227,7 +3263,7 @@ impl Client {
                 }
                 KeyCode::Char('/') => {
                     self.view.queue_focused = false;
-                    self.view.focus_filter_input(true);
+                    self.view.focus_filter_input();
                     return KeyAction::Continue;
                 }
                 _ => {}
@@ -3290,7 +3326,7 @@ impl Client {
                 KeyCode::Char('/') => {
                     self.view.sidebar_focused = false;
                     self.view.sidebar_drawer_open = false;
-                    self.view.focus_filter_input(true);
+                    self.view.focus_filter_input();
                     return KeyAction::Continue;
                 }
                 code if self.view.is_nav_up(code) => {
@@ -3376,7 +3412,7 @@ impl Client {
 
             // Enter search/filter typing mode
             KeyCode::Char('/') => {
-                self.view.focus_filter_input(true);
+                self.view.focus_filter_input();
                 KeyAction::Continue
             }
 
@@ -4055,12 +4091,20 @@ impl Client {
                         }
                         KeyAction::Continue
                     }
+                    _ if is_clear_input_key(key) => {
+                        query.clear();
+                        *selected = 0;
+                        KeyAction::Continue
+                    }
                     KeyCode::Backspace => {
                         query.pop();
                         *selected = 0;
                         KeyAction::Continue
                     }
-                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
                         query.push(c);
                         *selected = 0;
                         KeyAction::Continue
@@ -4449,13 +4493,15 @@ impl Client {
         // Filter typing mode swallows most keys.
         if self.view.offline_detail_filter_typing {
             match key.code {
-                KeyCode::Esc => {
-                    self.view.offline_detail_filter_typing = false;
+                KeyCode::Esc | KeyCode::Enter => self.view.offline_detail_filter_typing = false,
+                _ if is_clear_input_key(key) => {
                     self.view.offline_detail_filter_input.clear();
                     self.set_offline_detail_selected(0);
                 }
-                KeyCode::Enter => self.view.offline_detail_filter_typing = false,
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.offline_detail_filter_input.push(c);
                     self.set_offline_detail_selected(0);
                 }
@@ -4483,7 +4529,6 @@ impl Client {
             }
             KeyCode::Char('/') => {
                 self.view.offline_detail_filter_typing = true;
-                self.view.offline_detail_filter_input.clear();
                 self.set_offline_detail_selected(0);
                 KeyAction::Continue
             }
@@ -5007,13 +5052,15 @@ impl Client {
         // Filter typing mode swallows most keys (title/artist search via `/`).
         if self.view.playlist_detail_filter_typing {
             match key.code {
-                KeyCode::Esc => {
-                    self.view.playlist_detail_filter_typing = false;
+                KeyCode::Esc | KeyCode::Enter => self.view.playlist_detail_filter_typing = false,
+                _ if is_clear_input_key(key) => {
                     self.view.playlist_detail_filter_input.clear();
                     self.set_playlist_detail_selected(0);
                 }
-                KeyCode::Enter => self.view.playlist_detail_filter_typing = false,
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     self.view.playlist_detail_filter_input.push(c);
                     self.set_playlist_detail_selected(0);
                 }
@@ -5072,7 +5119,6 @@ impl Client {
             }
             KeyCode::Char('/') => {
                 self.view.playlist_detail_filter_typing = true;
-                self.view.playlist_detail_filter_input.clear();
                 self.set_playlist_detail_selected(0);
                 KeyAction::Continue
             }
@@ -5453,7 +5499,15 @@ impl Client {
                                 *filter_typing = false;
                                 return KeyAction::Continue;
                             }
-                            KeyCode::Char(c) => {
+                            _ if is_clear_input_key(key) => {
+                                filter_input.clear();
+                                *selected = (*selected).min(total.saturating_sub(1));
+                                return KeyAction::Continue;
+                            }
+                            KeyCode::Char(c)
+                                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+                            {
                                 filter_input.push(c);
                                 *selected = (*selected).min(total.saturating_sub(1));
                                 return KeyAction::Continue;
@@ -6237,6 +6291,14 @@ impl Client {
         KeyAction::Continue
     }
 
+    fn focus_modern_sidebar(&mut self) {
+        self.view.sync_sidebar_selection();
+        if !self.view.sidebar_visible {
+            self.view.sidebar_drawer_open = true;
+        }
+        self.view.sidebar_focused = true;
+    }
+
     fn toggle_sidebar_or_drawer(&mut self) {
         if self.view.sidebar_drawer_open {
             self.view.sidebar_drawer_open = false;
@@ -6512,7 +6574,7 @@ impl Client {
                 KeyAction::Continue
             }
             ClickTarget::FilterInput => {
-                self.view.focus_filter_input(false);
+                self.view.focus_filter_input();
                 KeyAction::Continue
             }
             ClickTarget::FlowChip => KeyAction::SendCommand(Command::StartFlow),
@@ -8237,6 +8299,60 @@ mod tests {
                     [Command::SetTab { tab }, Command::SetCategory { index }]
                         if *tab == want_tab && Some(*index) == want_cat
                 )
+        ));
+    }
+
+    #[tokio::test]
+    async fn alt_backspace_clears_inputs_and_filter_focus_preserves_text() {
+        let alt_bs = || KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT);
+
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            ..DaemonSnapshot::default()
+        });
+
+        // Search: Alt+Backspace clears entire query.
+        client.view.input_mode = InputMode::Typing;
+        client.view.search_input = "nightwish".into();
+        client.handle_key(alt_bs());
+        assert!(client.view.search_input.is_empty());
+
+        // Favorites filter: `/` keeps existing text, Alt+Backspace clears it.
+        client.view.input_mode = InputMode::Normal;
+        client.view.active_tab = ActiveTab::Favorites;
+        client.view.favorites_filter_input = "metal".into();
+        client.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(client.view.favorites_filter_typing);
+        assert_eq!(client.view.favorites_filter_input, "metal");
+        client.handle_key(alt_bs());
+        assert!(client.view.favorites_filter_input.is_empty());
+        client.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(!client.view.favorites_filter_typing);
+
+        // Downloads filter: `/` and Esc keep existing text, Alt+Backspace clears it.
+        client.view.active_tab = ActiveTab::Downloads;
+        client.view.offline_filter_input = "flac".into();
+        client.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(client.view.offline_filter_typing);
+        assert_eq!(client.view.offline_filter_input, "flac");
+        client.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(client.view.offline_filter_input, "flac");
+        client.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        client.handle_key(alt_bs());
+        assert!(client.view.offline_filter_input.is_empty());
+        client.handle_key(KeyEvent::from(KeyCode::Esc));
+
+        // Command palette: Alt+Backspace clears query.
+        client.view.overlay = Some(Overlay::CommandPalette {
+            query: "playlist".into(),
+            selected: 2,
+        });
+        client.handle_key(alt_bs());
+        assert!(matches!(
+            &client.view.overlay,
+            Some(Overlay::CommandPalette { query, selected })
+                if query.is_empty() && *selected == 0
         ));
     }
 }
