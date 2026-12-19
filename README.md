@@ -105,6 +105,21 @@ Prefer the original horizontal tabs? Switch back to the **Classic** layout anyti
 ### Theme selection (all 11 official Deezer themes)
 ![themes](assets/themes.gif)
 
+## Custom actions
+
+You can bind single keys to external commands in `~/.config/deezer-tui/config.json`:
+
+```json
+{
+  "custom_actions": {
+    "y": "wl-copy {url}",
+    "o": "xdg-open {url}"
+  }
+}
+```
+
+Commands run in the background with shell-escaped placeholders: `{url}`, `{id}`, `{type}` (`track`, `album`, `artist`, `playlist`), `{title}`, and `{artist}`. Inside album and playlist detail views, lowercase keys act on the album/playlist and uppercase keys act on the selected track.
+
 ## Build on your system
 
 First install

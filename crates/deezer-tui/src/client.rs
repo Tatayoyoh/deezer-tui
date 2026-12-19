@@ -887,6 +887,8 @@ pub struct ViewState {
     pub layout_mode: LayoutMode,
     /// User preference for festive December snowfall in the central background.
     pub christmas_snow: bool,
+    /// User-defined shell commands keyed by a single character (`config.json`).
+    pub custom_actions: std::collections::BTreeMap<String, String>,
     /// Whether the current local month is December (turns off Jan 1st).
     pub snow_season: bool,
     /// User toggled the Modern sidebar hidden (`Ctrl+B`).
@@ -1192,6 +1194,7 @@ impl ViewState {
             },
             layout_mode: LayoutMode::from_config(Config::load().layout.as_deref()),
             christmas_snow: Config::load().christmas_snow,
+            custom_actions: Config::load().custom_actions,
             snow_season: crate::ui::snow::is_december(),
             sidebar_collapsed: false,
             sidebar_drawer_open: false,
@@ -2183,6 +2186,9 @@ pub struct Client {
     /// Last string written to the terminal title, to avoid rewriting it on
     /// every snapshot (the daemon ticks 4x per second).
     last_terminal_title: String,
+    /// Channel for background custom action completion notifications.
+    custom_action_tx: mpsc::UnboundedSender<crate::custom_actions::CustomActionEvent>,
+    custom_action_rx: mpsc::UnboundedReceiver<crate::custom_actions::CustomActionEvent>,
 }
 
 /// Put the tty back in raw mode if something took it out behind our back.
@@ -2229,6 +2235,7 @@ impl Client {
         let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
 
         let (image_tx, image_rx) = mpsc::unbounded_channel();
+        let (custom_action_tx, custom_action_rx) = mpsc::unbounded_channel();
 
         let (server_tx, server_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -2259,6 +2266,8 @@ impl Client {
             image_cache: HashMap::new(),
             last_click: None,
             last_terminal_title: String::new(),
+            custom_action_tx,
+            custom_action_rx,
         })
     }
 
@@ -2530,6 +2539,15 @@ impl Client {
             // Clear expired toast
             if self.view.toast.as_ref().is_some_and(|t| t.is_expired()) {
                 self.view.toast = None;
+            }
+
+            // Show toast notifications for finished custom actions
+            while let Ok(evt) = self.custom_action_rx.try_recv() {
+                self.view.toast = Some(if evt.ok {
+                    Toast::new(evt.message, Duration::from_secs(4))
+                } else {
+                    Toast::error(evt.message, Duration::from_secs(6))
+                });
             }
 
             // On image-capable terminals (sixel/kitty), a modal drawn over the
@@ -3479,6 +3497,16 @@ impl Client {
             // Open track context menu
             KeyCode::Char('x') => {
                 self.open_item_popup();
+                KeyAction::Continue
+            }
+
+            // User-configured custom action hooks from config.json
+            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
+                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
+                    if let Some(target) = self.selected_action_target() {
+                        self.run_custom_action(k, template, target);
+                    }
+                }
                 KeyAction::Continue
             }
 
@@ -4765,6 +4793,97 @@ impl Client {
         }
     }
 
+    fn lookup_custom_action(&self, c: char, modifiers: KeyModifiers) -> Option<(String, String)> {
+        if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return None;
+        }
+        let key = c.to_string();
+        self.view
+            .custom_actions
+            .get(&key)
+            .cloned()
+            .map(|template| (key, template))
+    }
+
+    fn run_custom_action(
+        &mut self,
+        key: String,
+        template: String,
+        target: crate::custom_actions::ActionTarget,
+    ) {
+        let label = if target.artist.is_empty() {
+            target.title.clone()
+        } else {
+            format!("{} - {}", target.artist, target.title)
+        };
+        self.view.toast = Some(Toast::new(
+            format!("Action [{key}]: {label}"),
+            Duration::from_secs(3),
+        ));
+        crate::custom_actions::spawn_action(key, template, target, self.custom_action_tx.clone());
+    }
+
+    fn selected_action_target(&self) -> Option<crate::custom_actions::ActionTarget> {
+        let display_item = match self.view.active_tab {
+            ActiveTab::Search => self
+                .view
+                .search_display
+                .get(self.view.search_selected)
+                .cloned(),
+            ActiveTab::Favorites => self.view.favorites_selected_item().cloned(),
+            _ => None,
+        };
+
+        if let Some(ref item) = display_item {
+            if let Some(ref track) = item.track {
+                return Some(crate::custom_actions::ActionTarget {
+                    kind: "track",
+                    id: track.track_id.clone(),
+                    url: format!("https://www.deezer.com/track/{}", track.track_id),
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                });
+            }
+            if let Some(ref album_id) = item.album_id {
+                return Some(crate::custom_actions::ActionTarget {
+                    kind: "album",
+                    id: album_id.clone(),
+                    url: format!("https://www.deezer.com/album/{album_id}"),
+                    title: item.col1.clone(),
+                    artist: item.col2.clone(),
+                });
+            }
+            if let Some(ref playlist_id) = item.playlist_id {
+                return Some(crate::custom_actions::ActionTarget {
+                    kind: "playlist",
+                    id: playlist_id.clone(),
+                    url: format!("https://www.deezer.com/playlist/{playlist_id}"),
+                    title: item.col1.clone(),
+                    artist: String::new(),
+                });
+            }
+            if let Some(ref artist_id) = item.artist_id {
+                return Some(crate::custom_actions::ActionTarget {
+                    kind: "artist",
+                    id: artist_id.clone(),
+                    url: format!("https://www.deezer.com/artist/{artist_id}"),
+                    title: item.col1.clone(),
+                    artist: String::new(),
+                });
+            }
+        }
+
+        self.view.current_track.as_ref().map(|track| {
+            crate::custom_actions::ActionTarget {
+                kind: "track",
+                id: track.track_id.clone(),
+                url: format!("https://www.deezer.com/track/{}", track.track_id),
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+            }
+        })
+    }
+
     /// What the Downloads tab cursor is pointing at: a stand-alone track, a
     /// downloaded album/playlist, or a track inside one of them.
     fn offline_popup_target(&self) -> Option<PopupTarget> {
@@ -4869,6 +4988,36 @@ impl Client {
                             self.view.artist_detail_selected = 0;
                             return KeyAction::SendCommand(Command::GetArtistDetail { artist_id });
                         }
+                    }
+                }
+                KeyAction::Continue
+            }
+            // User-configured custom action hooks on album detail
+            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
+                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
+                    let target = self.view.album_detail.as_ref().map(|detail| {
+                        if k.chars().next().is_some_and(|ch| ch.is_uppercase()) {
+                            if let Some(track) = detail.tracks.get(self.view.album_detail_selected)
+                            {
+                                return crate::custom_actions::ActionTarget {
+                                    kind: "track",
+                                    id: track.track_id.clone(),
+                                    url: format!("https://www.deezer.com/track/{}", track.track_id),
+                                    title: track.title.clone(),
+                                    artist: track.artist.clone(),
+                                };
+                            }
+                        }
+                        crate::custom_actions::ActionTarget {
+                            kind: "album",
+                            id: detail.album_id.clone(),
+                            url: format!("https://www.deezer.com/album/{}", detail.album_id),
+                            title: detail.title.clone(),
+                            artist: detail.artist.clone(),
+                        }
+                    });
+                    if let Some(target) = target {
+                        self.run_custom_action(k, template, target);
                     }
                 }
                 KeyAction::Continue
@@ -5032,6 +5181,50 @@ impl Client {
             // Open waiting list on top of artist detail
             KeyCode::Char('w') => {
                 self.view.push_overlay(Overlay::WaitingList { selected: 0 });
+                KeyAction::Continue
+            }
+            // User-configured custom action hooks on artist detail
+            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
+                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
+                    let sub_tab = self.view.artist_detail_sub_tab;
+                    let index = self.view.artist_detail_selected;
+                    let target = self.view.artist_detail.as_ref().and_then(|detail| {
+                        if sub_tab == ArtistSubTab::TopTracks {
+                            detail.top_tracks.get(index).map(|t| {
+                                crate::custom_actions::ActionTarget {
+                                    kind: "track",
+                                    id: t.track_id.clone(),
+                                    url: format!("https://www.deezer.com/track/{}", t.track_id),
+                                    title: t.title.clone(),
+                                    artist: t.artist.clone(),
+                                }
+                            })
+                        } else if sub_tab == ArtistSubTab::Similar {
+                            detail.similar_artists.get(index).map(|a| {
+                                crate::custom_actions::ActionTarget {
+                                    kind: "artist",
+                                    id: a.artist_id.clone(),
+                                    url: format!("https://www.deezer.com/artist/{}", a.artist_id),
+                                    title: a.name.clone(),
+                                    artist: String::new(),
+                                }
+                            })
+                        } else {
+                            detail.albums_for_tab(sub_tab).get(index).map(|a| {
+                                crate::custom_actions::ActionTarget {
+                                    kind: "album",
+                                    id: a.album_id.clone(),
+                                    url: format!("https://www.deezer.com/album/{}", a.album_id),
+                                    title: a.title.clone(),
+                                    artist: detail.name.clone(),
+                                }
+                            })
+                        }
+                    });
+                    if let Some(target) = target {
+                        self.run_custom_action(k, template, target);
+                    }
+                }
                 KeyAction::Continue
             }
             // Player controls (play/pause, prev/next, shuffle, repeat,
@@ -5220,6 +5413,35 @@ impl Client {
                 }
                 None => KeyAction::Continue,
             },
+            // User-configured custom action hooks on playlist detail
+            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
+                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
+                    let target = self.view.playlist_detail.as_ref().map(|detail| {
+                        if k.chars().next().is_some_and(|ch| ch.is_uppercase()) {
+                            if let Some((_, track)) = focused {
+                                return crate::custom_actions::ActionTarget {
+                                    kind: "track",
+                                    id: track.track_id.clone(),
+                                    url: format!("https://www.deezer.com/track/{}", track.track_id),
+                                    title: track.title.clone(),
+                                    artist: track.artist.clone(),
+                                };
+                            }
+                        }
+                        crate::custom_actions::ActionTarget {
+                            kind: "playlist",
+                            id: detail.playlist_id.clone(),
+                            url: format!("https://www.deezer.com/playlist/{}", detail.playlist_id),
+                            title: detail.title.clone(),
+                            artist: String::new(),
+                        }
+                    });
+                    if let Some(target) = target {
+                        self.run_custom_action(k, template, target);
+                    }
+                }
+                KeyAction::Continue
+            }
             // Download the whole playlist for offline mode (same as `d` on an album)
             KeyCode::Char('d') => {
                 if let Some(ref detail) = self.view.playlist_detail {
@@ -7109,6 +7331,7 @@ mod tests {
         let (_, writer) = socket.into_split();
         let (_, server_rx) = mpsc::unbounded_channel();
         let (image_tx, image_rx) = mpsc::unbounded_channel();
+        let (custom_action_tx, custom_action_rx) = mpsc::unbounded_channel();
         Client {
             view: ViewState::from_snapshot(snapshot),
             server_rx,
@@ -7119,6 +7342,8 @@ mod tests {
             image_cache: HashMap::new(),
             last_click: None,
             last_terminal_title: String::new(),
+            custom_action_tx,
+            custom_action_rx,
         }
     }
 

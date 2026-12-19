@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ pub struct Config {
     /// Graphic equalizer settings (disabled by default).
     #[serde(default)]
     pub equalizer: EqSettings,
+    /// Optional user-defined shell commands keyed by a single character (e.g. `"y": "wl-copy {url}"`).
+    /// Supported placeholders: `{url}`, `{id}`, `{type}`, `{title}`, `{artist}`.
+    #[serde(default)]
+    pub custom_actions: BTreeMap<String, String>,
 }
 
 fn default_quality() -> AudioQuality {
@@ -73,6 +78,7 @@ impl Default for Config {
             layout: None,
             christmas_snow: true,
             equalizer: EqSettings::default(),
+            custom_actions: BTreeMap::new(),
         }
     }
 }
