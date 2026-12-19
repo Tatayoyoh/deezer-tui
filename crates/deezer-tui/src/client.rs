@@ -1551,10 +1551,8 @@ impl ViewState {
         }
         match self.active_tab {
             ActiveTab::Search => {
+                // Keep any existing search text when focusing the search input.
                 self.input_mode = InputMode::Typing;
-                if clear {
-                    self.search_input.clear();
-                }
             }
             ActiveTab::Favorites => {
                 self.favorites_filter_typing = true;
@@ -2771,11 +2769,14 @@ impl Client {
                 )
             });
 
-        // ? : toggle help overlay (not during text input)
+        let drawer_mnemonics = crate::ui::sidebar::drawer_mnemonics_active(&self.view);
+
+        // ? : toggle help overlay (not during text input or narrow sidebar drawer)
         if key.code == KeyCode::Char('?')
             && self.view.screen == Screen::Main
             && !self.view.is_text_input_active()
             && !popup_typing
+            && !drawer_mnemonics
         {
             if matches!(self.view.overlay, Some(Overlay::Help { .. })) {
                 self.view.pop_overlay();
@@ -2799,11 +2800,12 @@ impl Client {
             }
         }
 
-        // e : toggle equalizer (not during text input), from any page
+        // e : toggle equalizer (not during text input or narrow sidebar drawer), from any page
         if key.code == KeyCode::Char('e')
             && self.view.screen == Screen::Main
             && !self.view.is_text_input_active()
             && !popup_typing
+            && !drawer_mnemonics
         {
             if matches!(self.view.overlay, Some(Overlay::Equalizer { .. })) {
                 self.view.pop_overlay();
@@ -2813,11 +2815,12 @@ impl Client {
             return KeyAction::Continue;
         }
 
-        // i : toggle info modal (not during text input)
+        // i : toggle info modal (not during text input or narrow sidebar drawer)
         if key.code == KeyCode::Char('i')
             && self.view.screen == Screen::Main
             && !self.view.is_text_input_active()
             && !popup_typing
+            && !drawer_mnemonics
         {
             if matches!(self.view.overlay, Some(Overlay::Info { .. })) {
                 self.view.pop_overlay();
@@ -3042,7 +3045,11 @@ impl Client {
                     }
                     return KeyAction::Continue;
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.view.search_input.clear();
+                    return KeyAction::Continue;
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.view.search_input.push(c);
                     return KeyAction::Continue;
                 }
@@ -3231,6 +3238,49 @@ impl Client {
         if (self.view.sidebar_visible || self.view.sidebar_drawer_open) && self.view.sidebar_focused
         {
             let items = SidebarItem::all(self.view.is_offline);
+            // Narrow-window temporary drawer: single-letter underlined mnemonics
+            // jump directly to sections and suppress all global shortcuts.
+            if crate::ui::sidebar::drawer_mnemonics_active(&self.view) {
+                match key.code {
+                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => {
+                        self.view.sidebar_focused = false;
+                        self.view.sidebar_drawer_open = false;
+                        return KeyAction::Continue;
+                    }
+                    KeyCode::Up => {
+                        self.view.sidebar_selected = self.view.sidebar_selected.saturating_sub(1);
+                        return KeyAction::Continue;
+                    }
+                    KeyCode::Down => {
+                        if !items.is_empty() {
+                            self.view.sidebar_selected =
+                                (self.view.sidebar_selected + 1).min(items.len() - 1);
+                        }
+                        return KeyAction::Continue;
+                    }
+                    KeyCode::Enter | KeyCode::Right => {
+                        if let Some(&item) = items.get(self.view.sidebar_selected) {
+                            return self.activate_sidebar_item(item);
+                        }
+                        self.view.sidebar_focused = false;
+                        self.view.sidebar_drawer_open = false;
+                        return KeyAction::Continue;
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        if let Some(item) =
+                            crate::ui::sidebar::find_by_accelerator(self.view.is_offline, c)
+                        {
+                            return self.activate_sidebar_item(item);
+                        }
+                        return KeyAction::Continue;
+                    }
+                    _ => return KeyAction::Continue,
+                }
+            }
+
             match key.code {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => {
                     self.view.sidebar_focused = false;
@@ -8123,6 +8173,13 @@ mod tests {
         // Clearing the input and pressing Enter clears the displayed results and
         // notifies the daemon with an empty Search command.
         client.view.input_mode = InputMode::Typing;
+        client.view.search_input = "nightwish".into();
+        // Focusing search with `/` must preserve existing text.
+        client.view.input_mode = InputMode::Normal;
+        client.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        assert_eq!(client.view.input_mode, InputMode::Typing);
+        assert_eq!(client.view.search_input, "nightwish");
+
         client.view.search_input.clear();
         let action = client.handle_key(KeyEvent::from(KeyCode::Enter));
         assert_eq!(client.view.input_mode, InputMode::Normal);
@@ -8130,6 +8187,56 @@ mod tests {
         assert!(matches!(
             action,
             KeyAction::SendCommand(Command::Search { query }) if query.is_empty()
+        ));
+    }
+
+    #[tokio::test]
+    async fn narrow_drawer_uses_unique_mnemonics_and_suppresses_global_shortcuts() {
+        for is_offline in [false, true] {
+            let accels = crate::ui::sidebar::drawer_accelerators(is_offline);
+            let keys: std::collections::HashSet<char> = accels.iter().map(|&(_, k, _)| k).collect();
+            assert_eq!(
+                keys.len(),
+                accels.len(),
+                "duplicate drawer mnemonic (offline={is_offline})"
+            );
+        }
+
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Search,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+        let _ = drawn_text_sized(&mut client, 80, 24);
+        client.handle_key(KeyEvent::from(KeyCode::Tab));
+        assert!(crate::ui::sidebar::drawer_mnemonics_active(&client.view));
+
+        // Global shortcuts like `Space` (play/pause) or `?` (help) do NOT fire.
+        let space_act = client.handle_key(KeyEvent::from(KeyCode::Char(' ')));
+        assert!(matches!(space_act, KeyAction::Continue));
+        assert!(client.view.overlay.is_none());
+        let help_act = client.handle_key(KeyEvent::from(KeyCode::Char('?')));
+        assert!(matches!(help_act, KeyAction::Continue));
+        assert!(client.view.overlay.is_none());
+
+        // Pressing a mnemonic jumps directly to that section and closes the drawer.
+        let (target_item, key, _) = crate::ui::sidebar::drawer_accelerators(false)
+            .into_iter()
+            .find(|(item, _, _)| *item == SidebarItem::Favorites(FavoritesCategory::Playlists))
+            .unwrap();
+        let act = client.handle_key(KeyEvent::from(KeyCode::Char(key)));
+        assert!(!client.view.sidebar_drawer_open);
+        assert!(!client.view.sidebar_focused);
+        let (want_tab, want_cat) = target_item.to_tab_and_category();
+        assert!(matches!(
+            act,
+            KeyAction::MultiCommand(cmds)
+                if matches!(
+                    cmds.as_slice(),
+                    [Command::SetTab { tab }, Command::SetCategory { index }]
+                        if *tab == want_tab && Some(*index) == want_cat
+                )
         ));
     }
 }

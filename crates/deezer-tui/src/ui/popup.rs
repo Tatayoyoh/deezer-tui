@@ -2120,6 +2120,18 @@ fn draw_toast(frame: &mut Frame, message: &str, is_error: bool) {
 /// still shows through the `Reset` cells. `protect` (e.g. a cover image) is
 /// left untouched.
 fn draw_backdrop(frame: &mut Frame, protect: Option<Rect>) {
+    let full = frame.area();
+    let y_end = full.bottom().saturating_sub(super::PLAYER_BAR_HEIGHT);
+    let area = Rect {
+        height: y_end.saturating_sub(full.top()),
+        ..full
+    };
+    dim_area(frame, area, protect);
+}
+
+/// Dim every cell inside `area` (except `protect`) by keeping 40% of each RGB
+/// channel, matching the modal backdrop look.
+pub(crate) fn dim_area(frame: &mut Frame, area: Rect, protect: Option<Rect>) {
     /// Percent of each RGB channel kept when dimming (lower = darker).
     const KEEP: u16 = 40;
     fn dim(c: Color) -> Color {
@@ -2133,11 +2145,9 @@ fn draw_backdrop(frame: &mut Frame, protect: Option<Rect>) {
             other => other,
         }
     }
-    let full = frame.area();
-    let y_end = full.bottom().saturating_sub(super::PLAYER_BAR_HEIGHT);
     let buf = frame.buffer_mut();
-    for y in full.top()..y_end {
-        for x in full.left()..full.right() {
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
             // Leave the cover image untouched — dimming its cells corrupts it.
             if protect.is_some_and(|p| p.contains(Position::new(x, y))) {
                 continue;

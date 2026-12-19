@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui_image::{Resize, StatefulImage};
@@ -93,6 +95,72 @@ impl SidebarItem {
             Self::Offline(cat) => s.offline_category_label(cat),
         }
     }
+}
+
+/// Whether the temporary drawer is open on a narrow window, enabling single-key
+/// underlined mnemonic shortcuts and disabling global shortcuts.
+pub fn drawer_mnemonics_active(view: &ViewState) -> bool {
+    view.sidebar_drawer_open && view.last_frame_width < SIDEBAR_MIN_TERMINAL_WIDTH
+}
+
+/// Fold a Latin character (including accented letters across EN/FR/ES/PT/DE) to
+/// its lowercase ASCII base letter for mnemonic matching.
+fn fold_ascii_letter(ch: char) -> Option<char> {
+    if ch.is_ascii_alphabetic() {
+        return Some(ch.to_ascii_lowercase());
+    }
+    match ch.to_lowercase().next()? {
+        'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => Some('a'),
+        'ç' => Some('c'),
+        'è' | 'é' | 'ê' | 'ë' => Some('e'),
+        'ì' | 'í' | 'î' | 'ï' => Some('i'),
+        'ñ' => Some('n'),
+        'ò' | 'ó' | 'ô' | 'ö' | 'õ' => Some('o'),
+        'ù' | 'ú' | 'û' | 'ü' => Some('u'),
+        'ý' | 'ÿ' => Some('y'),
+        'ß' => Some('s'),
+        _ => None,
+    }
+}
+
+/// Compute a unique single-letter accelerator for every sidebar item in the
+/// current locale. Returns `(item, key, char_index_in_label)`.
+pub fn drawer_accelerators(is_offline: bool) -> Vec<(SidebarItem, char, Option<usize>)> {
+    let items = SidebarItem::all(is_offline);
+    let mut used = HashSet::with_capacity(items.len());
+    let mut result = Vec::with_capacity(items.len());
+
+    for item in items {
+        let label = item.label();
+        let mut found = None;
+        for (char_idx, ch) in label.chars().enumerate() {
+            if let Some(base) = fold_ascii_letter(ch) {
+                if used.insert(base) {
+                    found = Some((base, Some(char_idx)));
+                    break;
+                }
+            }
+        }
+        let (key, pos) = found.unwrap_or_else(|| {
+            let fallback = ('a'..='z')
+                .chain('1'..='9')
+                .find(|c| used.insert(*c))
+                .unwrap_or('?');
+            (fallback, None)
+        });
+        result.push((item, key, pos));
+    }
+
+    result
+}
+
+/// Look up the sidebar item matching a typed key in the narrow drawer.
+pub fn find_by_accelerator(is_offline: bool, ch: char) -> Option<SidebarItem> {
+    let target = fold_ascii_letter(ch).or_else(|| ch.is_ascii_digit().then_some(ch))?;
+    drawer_accelerators(is_offline)
+        .into_iter()
+        .find(|&(_, key, _)| key == target)
+        .map(|(item, _, _)| item)
 }
 
 /// Whether the vertical sidebar should currently be rendered.
@@ -219,8 +287,9 @@ fn draw_inner(
             .split(inner)
     };
 
+    let show_mnemonics = is_drawer && view.last_frame_width < SIDEBAR_MIN_TERMINAL_WIDTH;
     draw_brand_header(frame, view, chunks[0], bg, is_drawer);
-    draw_nav_tree(frame, view, chunks[1], bg);
+    draw_nav_tree(frame, view, chunks[1], bg, show_mnemonics);
 
     if cover_h > 0 {
         draw_now_playing_card(frame, view, chunks[2], bg, dim_cover);
@@ -250,7 +319,7 @@ fn draw_brand_header(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color,
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-        Span::styled(hint, Theme::dim().bg(bg)),
+        Span::styled(hint, Theme::shortcut_key().bg(bg)),
         Span::styled(" ", Style::default().bg(bg)),
     ]);
     frame.render_widget(Paragraph::new(line), header_row);
@@ -270,11 +339,16 @@ fn draw_brand_header(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color,
     }
 }
 
-fn draw_nav_tree(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color) {
+fn draw_nav_tree(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color, show_mnemonics: bool) {
     let rows = build_rows(view.is_offline);
     let active = SidebarItem::active(view);
     let focused = view.sidebar_focused;
     let visible_h = area.height as usize;
+    let accels = if show_mnemonics {
+        drawer_accelerators(view.is_offline)
+    } else {
+        Vec::new()
+    };
 
     // Keep the cursor (when focused) or the active item inside the viewport.
     let anchor_row = rows
@@ -322,40 +396,45 @@ fn draw_nav_tree(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color) {
                 let is_active = *item == active;
                 let is_cursor = focused && *index == view.sidebar_selected;
                 let label = item.label();
+                let accel = accels.get(*index).map(|&(_, k, pos)| (k, pos));
 
                 let line = if is_cursor {
                     let prefix = if is_active { " ▸● " } else { " ▸  " };
-                    let text = format!("{prefix}{label}");
-                    let truncated: String = text.chars().take(width).collect();
-                    let pad = width.saturating_sub(truncated.chars().count());
-                    Line::from(Span::styled(
-                        format!("{truncated}{}", " ".repeat(pad)),
+                    styled_nav_line(
+                        prefix,
+                        label,
+                        width,
                         Theme::highlight(),
-                    ))
+                        Theme::highlight().add_modifier(Modifier::UNDERLINED),
+                        accel,
+                    )
                 } else if is_active {
-                    let text = format!(" ● {label}");
-                    let truncated: String = text.chars().take(width.saturating_sub(1)).collect();
-                    let pad = width.saturating_sub(1 + truncated.chars().count());
-                    Line::from(vec![
-                        Span::styled(
-                            "┃",
-                            Style::default()
-                                .fg(Theme::primary())
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            format!("{truncated}{}", " ".repeat(pad)),
-                            Style::default()
-                                .fg(Theme::primary())
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ])
+                    let base = Style::default()
+                        .fg(Theme::primary())
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD);
+                    let mut spans = vec![Span::styled("┃", base)];
+                    spans.extend(
+                        styled_nav_line(
+                            " ● ",
+                            label,
+                            width.saturating_sub(1),
+                            base,
+                            Theme::shortcut_key().bg(bg),
+                            accel,
+                        )
+                        .spans,
+                    );
+                    Line::from(spans)
                 } else {
-                    let text = format!("    {label}");
-                    let truncated: String = text.chars().take(width).collect();
-                    Line::from(Span::styled(truncated, Theme::text().bg(bg)))
+                    styled_nav_line(
+                        "    ",
+                        label,
+                        width,
+                        Theme::text().bg(bg),
+                        Theme::shortcut_key().bg(bg),
+                        accel,
+                    )
                 };
 
                 frame.render_widget(Paragraph::new(line), row_rect);
@@ -367,6 +446,60 @@ fn draw_nav_tree(frame: &mut Frame, view: &ViewState, area: Rect, bg: Color) {
     if let Some(track) = sb_track {
         common::draw_list_scrollbar(frame, track, offset, rows.len());
     }
+}
+
+/// Build a single sidebar item line, optionally highlighting and underlining
+/// its mnemonic accelerator character.
+fn styled_nav_line(
+    prefix: &str,
+    label: &str,
+    width: usize,
+    base: Style,
+    accel_style: Style,
+    accel: Option<(char, Option<usize>)>,
+) -> Line<'static> {
+    let prefix_len = prefix.chars().count();
+    let max_label = width.saturating_sub(prefix_len);
+    let mut spans = vec![Span::styled(prefix.to_string(), base)];
+
+    match accel {
+        Some((_, Some(idx))) if idx < max_label => {
+            let chars: Vec<char> = label.chars().take(max_label).collect();
+            let before: String = chars[..idx].iter().collect();
+            let key_ch: String = chars[idx..=idx].iter().collect();
+            let after: String = chars[idx + 1..].iter().collect();
+            let used = prefix_len + chars.len();
+            if !before.is_empty() {
+                spans.push(Span::styled(before, base));
+            }
+            spans.push(Span::styled(key_ch, accel_style));
+            if !after.is_empty() {
+                spans.push(Span::styled(after, base));
+            }
+            let pad = width.saturating_sub(used);
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), base));
+            }
+        }
+        Some((ch, None)) if max_label >= 4 => {
+            let tag = ch.to_ascii_uppercase().to_string();
+            let rest: String = label.chars().take(max_label.saturating_sub(3)).collect();
+            let used = prefix_len + 3 + rest.chars().count();
+            spans.push(Span::styled(tag, accel_style));
+            spans.push(Span::styled(format!("  {rest}"), base));
+            let pad = width.saturating_sub(used);
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), base));
+            }
+        }
+        _ => {
+            let text: String = label.chars().take(max_label).collect();
+            let pad = width.saturating_sub(prefix_len + text.chars().count());
+            spans.push(Span::styled(format!("{text}{}", " ".repeat(pad)), base));
+        }
+    }
+
+    Line::from(spans)
 }
 
 fn draw_now_playing_card(
@@ -460,6 +593,12 @@ pub fn draw_drawer(frame: &mut Frame, view: &mut ViewState, area: Rect, dim_cove
         width: drawer_w,
         height: area.height,
     };
+
+    // Dim the entire background (including the player bar) like modals to make
+    // the temporary drawer stand out, unless a modal on top will dim it itself.
+    if !dim_cover {
+        crate::ui::popup::dim_area(frame, area, None);
+    }
 
     // Only the drawer is clickable while it sits on top; clicking outside closes it.
     view.clear_click_areas();
