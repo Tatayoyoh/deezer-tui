@@ -34,20 +34,33 @@ chmod +x deezer-tui
 sudo mv deezer-tui /usr/local/bin/deezer-tui
 ```
 
+## Modern interface
+
+Deezer TUI ships with a responsive **Modern** layout tailored to both small and wide terminal windows:
+
+* **Collapsible vertical sidebar** with a live cover art thumbnail:
+  * On wide screens, navigate sections live from the sidebar (`Tab` to focus, `Ctrl+B` to pin or collapse).
+  * On narrow screens, `Tab` opens a full-height overlay drawer with single-letter jump shortcuts.
+* **Command palette** (`Ctrl+P`): fuzzy-search across sections, playlists, and quick actions from anywhere.
+* **Docked waiting list** (`w`): opens side-by-side on wide screens, or as a popup on compact terminals.V
+
+Prefer the original horizontal tabs? Switch back to the **Classic** layout anytime in Settings (`Ctrl+O`) → Layout.
+
 ## Features
 
+✅ Responsive Modern layout with collapsible sidebar, docked waiting list, and Command Palette (`Ctrl+P`) — Classic tab layout also available<br>
 ✅ Login through deezer.com<br>
 ✅ Deezer Family profiles<br>
 ✅ A lot of [shortcuts](#useful-shortcuts)<br>
 ✅ Mouse events<br>
-✅ Background player<br>
+✅ Background player (preserves your navigation state when reopening)<br>
 ✅ Themes, from official Deezer themes<br>
 ✅ Audio quality selection (MP3 64/128/320, FLAC)<br>
-✅ Translations <br>
+✅ Translations<br>
 ✅ Offline mode with downloaded tracks<br>
-✅ Album/Artist miniature (require Kitty or Ghostty for real image display)<br>
+✅ Album/Artist miniature in the sidebar and detail views (requires Kitty or Ghostty for real image display)<br>
 ✅ Auto update<br>
-✅ MPRIS support for Linux desktop environments : play/next track/previous track<br>
+✅ MPRIS support for Linux desktop environments: play/next track/previous track<br>
 ✅ CLI controls & status line integration (`--status`, `--json`, `--volume`, etc.) for tmux, Waybar, Polybar, and scripts<br>
 ✅ Shell completions generator for Bash, Zsh, and Fish (`--completions <shell>`)<br>
 ✅ Dynamic terminal window/tab title<br>
@@ -57,28 +70,38 @@ sudo mv deezer-tui /usr/local/bin/deezer-tui
 ## Useful shortcuts
 
 * Show shortcut list [`?`]
-* settings [`ctrl+o`] or `escape` on main window
-* background mode [`ctrl+z`]
+* Command palette — jump to sections, playlists, or actions [`Ctrl+P`]
+* Focus sidebar (or open navigation drawer on narrow screens) [`Tab`]
+* Pin / collapse sidebar on wide screens [`Ctrl+B`]
+* Docked / popup waiting list [`w`]
+* Clear search or filter input [`Alt+Backspace`]
+* Settings [`Ctrl+O`] or `Esc` on main window
+* Background mode [`Ctrl+Z`]
 * Deezer Flow [`f`]
 * Mix inspired by the focused track, or the playing one [`m`]
 * Like the focused element [`l`]
 * Like the playing track [`L`]
-* Like an album/artist on it's own page [`ctrl+l`]
+* Like an album/artist on its own page [`Ctrl+L`]
 * Element context menu for focused element [`x`]
-* Element context menu for playing track [`ctrl+space`]
+* Element context menu for playing track [`Ctrl+Space`]
 * Equalizer [`e`]
 * Focused track's album page [`a`]
 * Focused track's artist page [`t`]
-* Waiting list [`w`]
-* Seek forward on playing track [`ctrl+→`]
-* Seek backward on playing track [`ctrl+←`]
+* Seek forward on playing track [`Ctrl+→`]
+* Seek backward on playing track [`Ctrl+←`]
 
 ## In action
 
-Simple search
+### Navigation, sidebar & command palette (`Ctrl+P`, `Tab`, `Ctrl+B`)
+![navigation](assets/navigation.gif)
+
+### Search & docked waiting list (`/`, `w`)
 ![search](assets/search.gif)
 
-Theme selection
+### Compact terminal drawer (`Tab` + single-letter shortcuts)
+![compact](assets/compact.gif)
+
+### Theme selection (all 11 official Deezer themes)
 ![themes](assets/themes.gif)
 
 ## Build on your system
