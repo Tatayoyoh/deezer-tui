@@ -5,8 +5,7 @@ use ratatui::widgets::{
 };
 
 use crate::client::{
-    fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SubMenu, ViewState,
-    SETTINGS_CHANGE_PROFILE, SETTINGS_QUIT,
+    fuzzy_match, ClickTarget, Overlay, PopupMenu, RowsKind, SettingsEntry, SubMenu, ViewState,
 };
 use crate::i18n::t;
 use crate::release_notes::NoteLine;
@@ -1046,6 +1045,11 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     } else {
         "OFF [● ]"
     };
+    let snow_status = if view.christmas_snow {
+        "ON [ ●]"
+    } else {
+        "OFF [● ]"
+    };
     let eq_status = if view.equalizer.enabled {
         "ON  [e]"
     } else {
@@ -1056,24 +1060,14 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     } else {
         s.layout_classic
     };
-    let entries: &[(&str, &str)] = &[
-        (s.settings_shortcuts, "?"),
-        (s.settings_themes, ""),
-        (s.settings_quality, ""),
-        (s.settings_equalizer, eq_status),
-        (s.settings_language, ""),
-        (s.settings_vim_keys, vim_status),
-        (s.settings_layout, layout_status),
-        (s.settings_logout, ""),
-        (s.settings_background, "Ctrl+Z"),
-        (s.settings_quit, "Ctrl+Q"),
-    ];
 
-    debug_assert_eq!(entries.len(), SETTINGS_QUIT + 1);
+    let entries = view.settings_entries();
+    let quit_row = view.settings_quit_row();
+    let change_profile_row = view.settings_change_profile_row();
     // Several Family profiles to switch between: a separate section with a
-    // blank line, dim label, then "Change profile" (row SETTINGS_CHANGE_PROFILE).
+    // blank line, dim label, then "Change profile" (row `change_profile_row`).
     let family_rows = if view.family_switchable {
-        SETTINGS_CHANGE_PROFILE - SETTINGS_QUIT
+        change_profile_row - quit_row
     } else {
         0
     };
@@ -1101,7 +1095,20 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
     let mut items: Vec<ListItem> = entries
         .iter()
         .enumerate()
-        .map(|(i, (label, shortcut))| {
+        .map(|(i, &entry)| {
+            let (label, shortcut) = match entry {
+                SettingsEntry::Shortcuts => (s.settings_shortcuts, "?"),
+                SettingsEntry::Themes => (s.settings_themes, ""),
+                SettingsEntry::Quality => (s.settings_quality, ""),
+                SettingsEntry::Equalizer => (s.settings_equalizer, eq_status),
+                SettingsEntry::Language => (s.settings_language, ""),
+                SettingsEntry::VimKeys => (s.settings_vim_keys, vim_status),
+                SettingsEntry::Layout => (s.settings_layout, layout_status),
+                SettingsEntry::ChristmasSnow => (s.settings_christmas_snow, snow_status),
+                SettingsEntry::Logout => (s.settings_logout, ""),
+                SettingsEntry::Background => (s.settings_background, "Ctrl+Z"),
+                SettingsEntry::Quit => (s.settings_quit, "Ctrl+Q"),
+            };
             let prefix = if i == selected { " > " } else { "   " };
             let style = if i == selected {
                 Theme::highlight()
@@ -1118,34 +1125,44 @@ fn draw_settings_overlay(frame: &mut Frame, view: &ViewState, selected: usize) {
                 let pad = inner.width.saturating_sub(used) as usize;
                 let right_style = if i == selected {
                     style
-                } else if i == 3 {
-                    if view.equalizer.enabled {
-                        Style::default().fg(Theme::primary())
-                    } else {
-                        Theme::dim()
-                    }
-                } else if i == 5 {
-                    if view.vim_keys {
-                        Style::default().fg(Theme::primary())
-                    } else {
-                        Theme::dim()
-                    }
-                } else if i == 6 {
-                    Style::default().fg(Theme::primary())
                 } else {
-                    Theme::shortcut_key()
+                    match entry {
+                        SettingsEntry::Equalizer => {
+                            if view.equalizer.enabled {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::VimKeys => {
+                            if view.vim_keys {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::ChristmasSnow => {
+                            if view.christmas_snow {
+                                Style::default().fg(Theme::primary())
+                            } else {
+                                Theme::dim()
+                            }
+                        }
+                        SettingsEntry::Layout => Style::default().fg(Theme::primary()),
+                        _ => Theme::shortcut_key(),
+                    }
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(text_part, style),
                     Span::styled(" ".repeat(pad), style),
-                    Span::styled(*shortcut, right_style),
+                    Span::styled(shortcut, right_style),
                 ]))
             }
         })
         .collect();
 
     if view.family_switchable {
-        let (prefix, style) = if selected == SETTINGS_CHANGE_PROFILE {
+        let (prefix, style) = if selected == change_profile_row {
             (" > ", Theme::highlight())
         } else {
             ("   ", Theme::text())

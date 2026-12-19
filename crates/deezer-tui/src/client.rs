@@ -65,13 +65,21 @@ fn is_clear_input_key(key: KeyEvent) -> bool {
         || (key.code == KeyCode::Char('u') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
-/// Settings rows: entries 0..=SETTINGS_QUIT, then, when the ARL can switch
-/// between Deezer Family profiles, a blank line, the "Family account" label
-/// and "Change profile". The two rows in between are not selectable.
-const SETTINGS_VIM_KEYS: usize = 5;
-const SETTINGS_LAYOUT: usize = 6;
-pub const SETTINGS_QUIT: usize = 9;
-pub const SETTINGS_CHANGE_PROFILE: usize = 12;
+/// Selectable entries in the Settings overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEntry {
+    Shortcuts,
+    Themes,
+    Quality,
+    Equalizer,
+    Language,
+    VimKeys,
+    Layout,
+    ChristmasSnow,
+    Logout,
+    Background,
+    Quit,
+}
 
 /// UI layout mode, persisted in `config.json` (`"modern"` or `"classic"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -877,6 +885,10 @@ pub struct ViewState {
     pub favorite_album_ids: Vec<String>,
     pub vim_keys: bool,
     pub layout_mode: LayoutMode,
+    /// User preference for festive December snowfall in the central background.
+    pub christmas_snow: bool,
+    /// Whether the current local month is December (turns off Jan 1st).
+    pub snow_season: bool,
     /// User toggled the Modern sidebar hidden (`Ctrl+B`).
     pub sidebar_collapsed: bool,
     /// Floating sidebar drawer opened on top of content (`Tab` when narrow/collapsed).
@@ -1179,6 +1191,8 @@ impl ViewState {
                 cfg.vim_keys
             },
             layout_mode: LayoutMode::from_config(Config::load().layout.as_deref()),
+            christmas_snow: Config::load().christmas_snow,
+            snow_season: crate::ui::snow::is_december(),
             sidebar_collapsed: false,
             sidebar_drawer_open: false,
             sidebar_focused: false,
@@ -1330,6 +1344,50 @@ impl ViewState {
                 _ => {}
             }
         }
+    }
+
+    /// Whether festive snowfall should be rendered this frame (December only
+    /// and not disabled by the user in Settings).
+    pub fn is_snow_active(&self) -> bool {
+        self.snow_season && self.christmas_snow
+    }
+
+    /// Ordered main entries of the Settings overlay. The Christmas snow toggle
+    /// is shown only during December (`snow_season`).
+    pub fn settings_entries(&self) -> Vec<SettingsEntry> {
+        Self::settings_entries_for(self.snow_season)
+    }
+
+    fn settings_entries_for(snow_season: bool) -> Vec<SettingsEntry> {
+        let mut entries = vec![
+            SettingsEntry::Shortcuts,
+            SettingsEntry::Themes,
+            SettingsEntry::Quality,
+            SettingsEntry::Equalizer,
+            SettingsEntry::Language,
+            SettingsEntry::VimKeys,
+            SettingsEntry::Layout,
+        ];
+        if snow_season {
+            entries.push(SettingsEntry::ChristmasSnow);
+        }
+        entries.extend([
+            SettingsEntry::Logout,
+            SettingsEntry::Background,
+            SettingsEntry::Quit,
+        ]);
+        entries
+    }
+
+    /// Row index of the Quit entry in Settings.
+    pub fn settings_quit_row(&self) -> usize {
+        self.settings_entries().len() - 1
+    }
+
+    /// Row index of the Family "Change profile" entry in Settings (after a
+    /// blank line and dim section header).
+    pub fn settings_change_profile_row(&self) -> usize {
+        self.settings_quit_row() + 3
     }
 
     /// Focus the search input automatically when landing on an empty Search page.
@@ -3749,105 +3807,116 @@ impl Client {
             }
             Overlay::Settings { selected } => {
                 let family_switchable = self.view.family_switchable;
+                let entries = ViewState::settings_entries_for(self.view.snow_season);
+                let quit_row = entries.len() - 1;
+                let change_profile_row = quit_row + 3;
+                let current_entry = entries.get(*selected).copied();
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.view.pop_overlay();
                     }
                     code if ViewState::nav_up(code, vim_keys) => {
                         // Skip the blank line and the "Family account" label.
-                        *selected = if *selected == SETTINGS_CHANGE_PROFILE {
-                            SETTINGS_QUIT
+                        *selected = if *selected == change_profile_row {
+                            quit_row
                         } else {
                             selected.saturating_sub(1)
                         };
                     }
                     code if ViewState::nav_down(code, vim_keys) => {
-                        *selected = if *selected >= SETTINGS_QUIT && family_switchable {
-                            SETTINGS_CHANGE_PROFILE
+                        *selected = if *selected >= quit_row && family_switchable {
+                            change_profile_row
                         } else {
-                            (*selected + 1).min(SETTINGS_QUIT)
+                            (*selected + 1).min(quit_row)
                         };
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
-                        if *selected == SETTINGS_VIM_KEYS =>
+                        if current_entry == Some(SettingsEntry::VimKeys) =>
                     {
                         self.view.vim_keys = !self.view.vim_keys;
                         let _ = Config::update(|c| c.vim_keys = self.view.vim_keys);
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
-                        if *selected == SETTINGS_LAYOUT =>
+                        if current_entry == Some(SettingsEntry::Layout) =>
                     {
                         self.toggle_layout_mode();
                     }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                        if current_entry == Some(SettingsEntry::ChristmasSnow) =>
+                    {
+                        self.view.christmas_snow = !self.view.christmas_snow;
+                        let enabled = self.view.christmas_snow;
+                        let _ = Config::update(|c| c.christmas_snow = enabled);
+                    }
                     KeyCode::Enter => {
-                        match *selected {
-                            0 => {
-                                // Keyboard shortcuts
-                                self.view.push_overlay(Overlay::Help { scroll: 0 });
-                                return KeyAction::Continue;
+                        if *selected == change_profile_row && family_switchable {
+                            self.view.pop_overlay();
+                            return KeyAction::SendCommand(Command::SwitchFamilyProfile);
+                        }
+                        if let Some(entry) = current_entry {
+                            match entry {
+                                SettingsEntry::Shortcuts => {
+                                    self.view.push_overlay(Overlay::Help { scroll: 0 });
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Themes => {
+                                    let current = Theme::current();
+                                    let idx = ThemeId::ALL
+                                        .iter()
+                                        .position(|&t| t == current)
+                                        .unwrap_or(0);
+                                    self.view
+                                        .push_overlay(Overlay::ThemePicker { selected: idx });
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Quality => {
+                                    let current = self.view.quality;
+                                    let idx = AudioQuality::ALL
+                                        .iter()
+                                        .position(|&q| q == current)
+                                        .unwrap_or(1);
+                                    self.view
+                                        .push_overlay(Overlay::QualityPicker { selected: idx });
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Equalizer => {
+                                    self.view.push_overlay(Overlay::Equalizer { column: 1 });
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Language => {
+                                    let current = i18n::current_locale();
+                                    let idx =
+                                        Locale::ALL.iter().position(|&l| l == current).unwrap_or(0);
+                                    self.view
+                                        .push_overlay(Overlay::LanguagePicker { selected: idx });
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::VimKeys => {
+                                    self.view.vim_keys = !self.view.vim_keys;
+                                    let _ = Config::update(|c| c.vim_keys = self.view.vim_keys);
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Layout => {
+                                    self.toggle_layout_mode();
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::ChristmasSnow => {
+                                    self.view.christmas_snow = !self.view.christmas_snow;
+                                    let enabled = self.view.christmas_snow;
+                                    let _ = Config::update(|c| c.christmas_snow = enabled);
+                                    return KeyAction::Continue;
+                                }
+                                SettingsEntry::Logout => {
+                                    self.view.pop_overlay();
+                                    return KeyAction::SendCommand(Command::Logout);
+                                }
+                                SettingsEntry::Background => {
+                                    return KeyAction::Detach;
+                                }
+                                SettingsEntry::Quit => {
+                                    return KeyAction::Quit;
+                                }
                             }
-                            1 => {
-                                // Themes
-                                let current = Theme::current();
-                                let idx =
-                                    ThemeId::ALL.iter().position(|&t| t == current).unwrap_or(0);
-                                self.view
-                                    .push_overlay(Overlay::ThemePicker { selected: idx });
-                                return KeyAction::Continue;
-                            }
-                            2 => {
-                                // Audio quality
-                                let current = self.view.quality;
-                                let idx = AudioQuality::ALL
-                                    .iter()
-                                    .position(|&q| q == current)
-                                    .unwrap_or(1);
-                                self.view
-                                    .push_overlay(Overlay::QualityPicker { selected: idx });
-                                return KeyAction::Continue;
-                            }
-                            3 => {
-                                // Equalizer
-                                self.view.push_overlay(Overlay::Equalizer { column: 1 });
-                                return KeyAction::Continue;
-                            }
-                            4 => {
-                                // Language
-                                let current = i18n::current_locale();
-                                let idx =
-                                    Locale::ALL.iter().position(|&l| l == current).unwrap_or(0);
-                                self.view
-                                    .push_overlay(Overlay::LanguagePicker { selected: idx });
-                                return KeyAction::Continue;
-                            }
-                            SETTINGS_VIM_KEYS => {
-                                // Vim navigation keys toggle
-                                self.view.vim_keys = !self.view.vim_keys;
-                                let _ = Config::update(|c| c.vim_keys = self.view.vim_keys);
-                                return KeyAction::Continue;
-                            }
-                            SETTINGS_LAYOUT => {
-                                // UI layout toggle (Modern / Classic)
-                                self.toggle_layout_mode();
-                                return KeyAction::Continue;
-                            }
-                            7 => {
-                                // Logout
-                                self.view.pop_overlay();
-                                return KeyAction::SendCommand(Command::Logout);
-                            }
-                            8 => {
-                                // Send to background
-                                return KeyAction::Detach;
-                            }
-                            SETTINGS_QUIT => {
-                                return KeyAction::Quit;
-                            }
-                            SETTINGS_CHANGE_PROFILE if family_switchable => {
-                                self.view.pop_overlay();
-                                return KeyAction::SendCommand(Command::SwitchFamilyProfile);
-                            }
-                            _ => {}
                         }
                     }
                     _ => {}
@@ -6194,7 +6263,8 @@ impl Client {
                 return KeyAction::Continue;
             }
         } else if matches!(self.view.overlay, Some(Overlay::Settings { .. }))
-            && (SETTINGS_QUIT + 1..SETTINGS_CHANGE_PROFILE).contains(&index)
+            && (self.view.settings_quit_row() + 1..self.view.settings_change_profile_row())
+                .contains(&index)
         {
             // Blank line and "Family account" label in Settings.
             return KeyAction::Continue;
@@ -7302,13 +7372,14 @@ mod tests {
             _ => None,
         };
 
+        let quit_row = client.view.settings_quit_row();
+        let change_profile_row = client.view.settings_change_profile_row();
+
         // Regular account: no section, Quit is the last entry.
-        client.view.overlay = Some(Overlay::Settings {
-            selected: SETTINGS_QUIT,
-        });
+        client.view.overlay = Some(Overlay::Settings { selected: quit_row });
         assert!(!drawn_text(&mut client).contains(t().settings_family_account));
         client.handle_key(down());
-        assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+        assert_eq!(settings(&client), Some(quit_row));
 
         // Family administrator: the cursor jumps over the blank line and label.
         client.view.family_switchable = true;
@@ -7316,24 +7387,24 @@ mod tests {
         assert!(text.contains(t().settings_family_account));
         assert!(text.contains(t().settings_change_profile));
         client.handle_key(down());
-        assert_eq!(settings(&client), Some(SETTINGS_CHANGE_PROFILE));
+        assert_eq!(settings(&client), Some(change_profile_row));
         client.handle_key(down());
-        assert_eq!(settings(&client), Some(SETTINGS_CHANGE_PROFILE));
+        assert_eq!(settings(&client), Some(change_profile_row));
         client.handle_key(KeyEvent::from(KeyCode::Up));
-        assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+        assert_eq!(settings(&client), Some(quit_row));
 
         // Clicking the blank line or the label does nothing.
         let top = client.view.click.borrow().rows.unwrap().area;
-        for row in [SETTINGS_QUIT + 1, SETTINGS_QUIT + 2] {
+        for row in [quit_row + 1, quit_row + 2] {
             assert!(matches!(
                 client.handle_left_click(top.x + 4, top.y + row as u16),
                 KeyAction::Continue
             ));
-            assert_eq!(settings(&client), Some(SETTINGS_QUIT));
+            assert_eq!(settings(&client), Some(quit_row));
         }
         // Clicking the entry switches profile and closes Settings.
         assert!(matches!(
-            client.handle_left_click(top.x + 4, top.y + SETTINGS_CHANGE_PROFILE as u16),
+            client.handle_left_click(top.x + 4, top.y + change_profile_row as u16),
             KeyAction::SendCommand(Command::SwitchFamilyProfile)
         ));
         assert_eq!(settings(&client), None);
@@ -8061,8 +8132,14 @@ mod tests {
             ..DaemonSnapshot::default()
         });
         client.view.layout_mode = LayoutMode::Modern;
+        let layout_row = client
+            .view
+            .settings_entries()
+            .iter()
+            .position(|&e| e == SettingsEntry::Layout)
+            .unwrap();
         client.view.overlay = Some(Overlay::Settings {
-            selected: SETTINGS_LAYOUT,
+            selected: layout_row,
         });
 
         let text_modern = drawn_text_sized(&mut client, 120, 34);
@@ -8357,5 +8434,56 @@ mod tests {
             Some(Overlay::CommandPalette { query, selected })
                 if query.is_empty() && *selected == 0
         ));
+    }
+
+    #[tokio::test]
+    async fn christmas_snow_renders_only_in_center_during_december_and_toggles_in_settings() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Favorites,
+            ..DaemonSnapshot::default()
+        });
+        client.view.layout_mode = LayoutMode::Modern;
+        client.view.snow_season = true;
+        client.view.christmas_snow = true;
+
+        // Render and verify snow appears in the central area, NEVER in the sidebar or player bar.
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
+        terminal
+            .draw(|frame| ui::draw(frame, &mut client.view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let is_flake = |s: &str| matches!(s, "·" | "•" | "❄" | "*");
+        let center_flakes = (0..30_u16)
+            .flat_map(|y| (ui::sidebar::SIDEBAR_WIDTH..120).map(move |x| buf[(x, y)].symbol()))
+            .filter(|&s| is_flake(s))
+            .count();
+        let sidebar_flakes = (0..30_u16)
+            .flat_map(|y| (0..ui::sidebar::SIDEBAR_WIDTH).map(move |x| buf[(x, y)].symbol()))
+            .filter(|&s| is_flake(s))
+            .count();
+        let player_flakes = (30..34_u16)
+            .flat_map(|y| (0..120).map(move |x| buf[(x, y)].symbol()))
+            .filter(|&s| is_flake(s))
+            .count();
+        assert!(center_flakes > 0, "expected snowflakes in central panel");
+        assert_eq!(sidebar_flakes, 0, "no snow in sidebar");
+        assert_eq!(player_flakes, 0, "no snow in player bar");
+
+        // In December, Settings shows the Christmas snow toggle.
+        client.view.overlay = Some(Overlay::Settings { selected: 0 });
+        let settings_dec = drawn_text_sized(&mut client, 120, 34);
+        assert!(settings_dec.contains(t().settings_christmas_snow));
+
+        // Disabling it stops rendering snow.
+        client.view.christmas_snow = false;
+        assert!(!client.view.is_snow_active());
+
+        // Outside December (e.g. Jan 1): effect is off and hidden from Settings.
+        client.view.christmas_snow = true;
+        client.view.snow_season = false;
+        assert!(!client.view.is_snow_active());
+        let settings_jan = drawn_text_sized(&mut client, 120, 34);
+        assert!(!settings_jan.contains(t().settings_christmas_snow));
     }
 }

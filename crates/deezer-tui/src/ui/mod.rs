@@ -15,6 +15,7 @@ pub mod queue_panel;
 pub mod radio;
 pub mod search;
 pub mod sidebar;
+pub mod snow;
 
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs};
@@ -111,6 +112,7 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
     }
 
     let player_area;
+    let center_area;
     if show_docked_sidebar {
         // Modern layout with docked vertical sidebar (and optional docked queue on wide screens)
         let vertical = Layout::default()
@@ -134,6 +136,7 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
                 .split(vertical[0]);
             sidebar::draw(frame, view, cols[0], dim_cover);
             draw_active_tab(frame, view, cols[1]);
+            center_area = cols[1];
             queue_panel::draw(frame, view, cols[2]);
         } else {
             let cols = Layout::default()
@@ -145,6 +148,7 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
                 .split(vertical[0]);
             sidebar::draw(frame, view, cols[0], dim_cover);
             draw_active_tab(frame, view, cols[1]);
+            center_area = cols[1];
         }
     } else {
         // Classic layout, detail page, or Modern collapsed/narrow (breadcrumb)
@@ -166,10 +170,13 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
 
         if show_album {
             album_detail::draw(frame, view, chunks[1], detail_as_background);
+            center_area = chunks[1];
         } else if show_artist {
             artist_detail::draw(frame, view, chunks[1], detail_as_background);
+            center_area = chunks[1];
         } else if show_genre {
             genre_detail::draw(frame, view, chunks[1]);
+            center_area = chunks[1];
         } else if show_queue {
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
@@ -179,10 +186,18 @@ fn draw_main(frame: &mut Frame, view: &mut ViewState) {
                 ])
                 .split(chunks[1]);
             draw_active_tab(frame, view, cols[0]);
+            center_area = cols[0];
             queue_panel::draw(frame, view, cols[1]);
         } else {
             draw_active_tab(frame, view, chunks[1]);
+            center_area = chunks[1];
         }
+    }
+
+    // Festive falling snow on empty background cells of the central area only
+    // (active in December unless disabled in Settings).
+    if view.is_snow_active() {
+        snow::draw(frame, center_area, view.cover_image_area);
     }
 
     // Player bar
