@@ -5,9 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Reopening the window keeps your place: sub-tabs, cursors, filters and search text
-- Modern layout with collapsible vertical sidebar (`Ctrl+B`, or `Tab` overlay drawer on narrow screens), live cover art thumbnail, compact search/filter bars, and docked waiting list on wide screens (`w`); switch back to the classic horizontal tabs anytime in Settings (`ctrl+o`) → Layout
-- Quick-jump command palette (`Ctrl+P`): fuzzy search across sections, playlists and quick actions in both Modern and Classic layouts
+- **Modern** layout adapted to small and large terminal windows, with a collapsible sidebar (`Tab` to focus or open, `Ctrl+B` to pin/collapse on wide windows), live cover art thumbnail, compact search/filter bars, and a docked waiting list on wide screens (`w`)
+- Switch back to the **Classic** tab layout anytime in Settings (`Ctrl+O`) → Layout
+- Reopening the window keeps your place: sub-tabs, cursors, filters, and search text
+- Quick-jump command palette (`Ctrl+P`): fuzzy search across sections, playlists, and quick actions in both Modern and Classic layouts
 - Seasonal Christmas snowfall in the central background during December (automatically off on January 1st; toggleable in Settings)
 
 ## [1.22.0] - 2026-12-06
