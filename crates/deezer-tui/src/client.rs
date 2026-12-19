@@ -4050,11 +4050,15 @@ impl Client {
                         self.view.pop_overlay();
                     }
                     code if ViewState::nav_up(code, vim_keys) => {
-                        *selected = selected.saturating_sub(1);
+                        *selected = if *selected == 0 {
+                            count - 1
+                        } else {
+                            *selected - 1
+                        };
                         Theme::set(ThemeId::ALL[*selected]);
                     }
                     code if ViewState::nav_down(code, vim_keys) => {
-                        *selected = (*selected + 1).min(count - 1);
+                        *selected = (*selected + 1) % count;
                         Theme::set(ThemeId::ALL[*selected]);
                     }
                     KeyCode::Left => {
@@ -8485,5 +8489,31 @@ mod tests {
         assert!(!client.view.is_snow_active());
         let settings_jan = drawn_text_sized(&mut client, 120, 34);
         assert!(!settings_jan.contains(t().settings_christmas_snow));
+    }
+
+    #[tokio::test]
+    async fn theme_picker_navigation_wraps_circularly() {
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            ..DaemonSnapshot::default()
+        });
+        let last = ThemeId::ALL.len() - 1;
+        client.view.overlay = Some(Overlay::ThemePicker { selected: last });
+
+        // Down on the last theme wraps around to index 0.
+        client.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(matches!(
+            client.view.overlay,
+            Some(Overlay::ThemePicker { selected: 0 })
+        ));
+        assert_eq!(Theme::current(), ThemeId::ALL[0]);
+
+        // Up on index 0 wraps around to the last theme.
+        client.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert!(matches!(
+            client.view.overlay,
+            Some(Overlay::ThemePicker { selected }) if selected == last
+        ));
+        assert_eq!(Theme::current(), ThemeId::ALL[last]);
     }
 }
