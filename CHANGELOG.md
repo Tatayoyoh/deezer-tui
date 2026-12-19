@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-19
 
 ### Added
 - **Modern** layout adapted to small and large terminal windows, with a collapsible sidebar (`Tab` to focus or open, `Ctrl+B` to pin/collapse on wide windows), live cover art thumbnail, compact search/filter bars, and a docked waiting list on wide screens (`w`)
