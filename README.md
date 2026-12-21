@@ -107,18 +107,22 @@ Prefer the original horizontal tabs? Switch back to the **Classic** layout anyti
 
 ## Custom actions
 
-You can bind single keys to external commands in `~/.config/deezer-tui/config.json`:
+You can bind numeric keys **`1`–`9`** to external commands in `~/.config/deezer-tui/config.json`:
 
 ```json
 {
   "custom_actions": {
-    "y": "wl-copy {url}",
-    "o": "xdg-open {url}"
+    "1": ["wl-copy", "{url}"],
+    "2": ["xdg-open", "{url}"]
   }
 }
 ```
 
-Commands run in the background with shell-escaped placeholders: `{url}`, `{id}`, `{type}` (`track`, `album`, `artist`, `playlist`), `{title}`, and `{artist}`. Inside album and playlist detail views, lowercase keys act on the album/playlist and uppercase keys act on the selected track.
+- **Recommended format (array)**: `["program", "arg1", "{url}"]` executes the program directly without invoking a shell.
+- **Shell string format**: `"wl-copy {url}"` is also supported; placeholders are expanded via `DEEZER_*` environment variables (`DEEZER_URL`, `DEEZER_ID`, `DEEZER_TYPE`, `DEEZER_TITLE`, `DEEZER_ARTIST`) so track metadata is never parsed as shell syntax.
+- **Placeholders**: `{url}`, `{id}`, `{type}` (`track`, `album`, `artist`, `playlist`, `podcast`, `episode`), `{title}`, and `{artist}`.
+- **Target**: acts on the currently focused item (or the album/artist/playlist when its info panel is focused, falling back to the currently playing track). Configured actions also appear in the help screen (`?`).
+- **Security**: only digits `"1"`–`"9"` are accepted (built-in shortcuts cannot be overridden), and on Unix `config.json` must not be writable by group or others (`chmod 600`).
 
 ## Build on your system
 

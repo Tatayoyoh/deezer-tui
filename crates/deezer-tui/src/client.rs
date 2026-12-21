@@ -887,8 +887,9 @@ pub struct ViewState {
     pub layout_mode: LayoutMode,
     /// User preference for festive December snowfall in the central background.
     pub christmas_snow: bool,
-    /// User-defined shell commands keyed by a single character (`config.json`).
-    pub custom_actions: std::collections::BTreeMap<String, String>,
+    /// User-defined external commands keyed by `"1"`..=`"9"` (`config.json`).
+    pub custom_actions:
+        std::collections::BTreeMap<String, deezer_core::config::CustomActionCommand>,
     /// Whether the current local month is December (turns off Jan 1st).
     pub snow_season: bool,
     /// User toggled the Modern sidebar hidden (`Ctrl+B`).
@@ -1089,6 +1090,7 @@ pub(crate) fn fuzzy_match(query: &str, target: &str) -> bool {
 
 impl ViewState {
     fn from_snapshot(snap: &DaemonSnapshot) -> Self {
+        let cfg = Config::load();
         let mut view = Self {
             screen: snap.screen,
             active_tab: snap.active_tab,
@@ -1188,13 +1190,10 @@ impl ViewState {
             family_profile_previous: snap.family_profile_previous,
             user_name: snap.user_name.clone(),
             is_offline: snap.is_offline,
-            vim_keys: {
-                let cfg = Config::load();
-                cfg.vim_keys
-            },
-            layout_mode: LayoutMode::from_config(Config::load().layout.as_deref()),
-            christmas_snow: Config::load().christmas_snow,
-            custom_actions: Config::load().custom_actions,
+            vim_keys: cfg.vim_keys,
+            layout_mode: LayoutMode::from_config(cfg.layout.as_deref()),
+            christmas_snow: cfg.christmas_snow,
+            custom_actions: crate::custom_actions::filter_valid_actions(cfg.custom_actions),
             snow_season: crate::ui::snow::is_december(),
             sidebar_collapsed: false,
             sidebar_drawer_open: false,
@@ -2981,6 +2980,28 @@ impl Client {
             return KeyAction::Detach;
         }
 
+        // User-configured custom action hooks (`1`..`9` in config.json).
+        // Handled centrally so every list/detail view is covered without ever
+        // colliding with built-in shortcuts.
+        if let KeyCode::Char(c) = key.code {
+            if self.view.screen == Screen::Main
+                && !self.view.is_text_input_active()
+                && !popup_typing
+                && !drawer_mnemonics
+                && self.view.popup.is_none()
+                && !self.view.has_modal_overlay()
+                && !((self.view.sidebar_visible || self.view.sidebar_drawer_open)
+                    && self.view.sidebar_focused)
+            {
+                if let Some((k, cmd)) = self.lookup_custom_action(c, key.modifiers) {
+                    if let Some(target) = self.focused_action_target() {
+                        self.run_custom_action(k, cmd, target);
+                    }
+                    return KeyAction::Continue;
+                }
+            }
+        }
+
         match self.view.screen {
             Screen::Login => self.handle_login_key(key),
             Screen::Main => self.handle_main_key(key),
@@ -3497,16 +3518,6 @@ impl Client {
             // Open track context menu
             KeyCode::Char('x') => {
                 self.open_item_popup();
-                KeyAction::Continue
-            }
-
-            // User-configured custom action hooks from config.json
-            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
-                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
-                    if let Some(target) = self.selected_action_target() {
-                        self.run_custom_action(k, template, target);
-                    }
-                }
                 KeyAction::Continue
             }
 
@@ -4793,8 +4804,15 @@ impl Client {
         }
     }
 
-    fn lookup_custom_action(&self, c: char, modifiers: KeyModifiers) -> Option<(String, String)> {
-        if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+    fn lookup_custom_action(
+        &self,
+        c: char,
+        modifiers: KeyModifiers,
+    ) -> Option<(String, deezer_core::config::CustomActionCommand)> {
+        if !matches!(c, '1'..='9')
+            || modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            || self.view.custom_actions.is_empty()
+        {
             return None;
         }
         let key = c.to_string();
@@ -4802,13 +4820,13 @@ impl Client {
             .custom_actions
             .get(&key)
             .cloned()
-            .map(|template| (key, template))
+            .map(|cmd| (key, cmd))
     }
 
     fn run_custom_action(
         &mut self,
         key: String,
-        template: String,
+        action: deezer_core::config::CustomActionCommand,
         target: crate::custom_actions::ActionTarget,
     ) {
         let label = if target.artist.is_empty() {
@@ -4820,68 +4838,156 @@ impl Client {
             format!("Action [{key}]: {label}"),
             Duration::from_secs(3),
         ));
-        crate::custom_actions::spawn_action(key, template, target, self.custom_action_tx.clone());
+        crate::custom_actions::spawn_action(key, action, target, self.custom_action_tx.clone());
     }
 
-    fn selected_action_target(&self) -> Option<crate::custom_actions::ActionTarget> {
-        let display_item = match self.view.active_tab {
-            ActiveTab::Search => self
-                .view
-                .search_display
-                .get(self.view.search_selected)
-                .cloned(),
-            ActiveTab::Favorites => self.view.favorites_selected_item().cloned(),
+    /// Resolve the currently focused item across main tabs, docked queue, and
+    /// detail overlays, falling back to the currently playing track.
+    fn focused_action_target(&self) -> Option<crate::custom_actions::ActionTarget> {
+        use crate::custom_actions::ActionTarget;
+
+        let target = match &self.view.overlay {
+            Some(Overlay::AlbumDetail { .. }) => self.view.album_detail.as_ref().map(|detail| {
+                if !self.view.album_detail_left_focused {
+                    if let Some(track) = detail.tracks.get(self.view.album_detail_selected) {
+                        return ActionTarget::track(track);
+                    }
+                }
+                ActionTarget::album(&detail.album_id, &detail.title, &detail.artist)
+            }),
+            Some(Overlay::PlaylistDetail { selected }) => {
+                let filtered = self.view.playlist_detail_tracks_filtered();
+                if let Some((_, track)) = filtered.get(*selected) {
+                    Some(ActionTarget::track(track))
+                } else {
+                    self.view
+                        .playlist_detail
+                        .as_ref()
+                        .map(|d| ActionTarget::playlist(&d.playlist_id, &d.title))
+                }
+            }
+            Some(Overlay::ShowDetail { selected }) => {
+                self.view.playlist_detail.as_ref().map(|detail| {
+                    if let Some(ep) = detail.tracks.get(*selected) {
+                        ActionTarget::episode(ep)
+                    } else {
+                        ActionTarget::podcast(&detail.playlist_id, &detail.title)
+                    }
+                })
+            }
+            Some(Overlay::ArtistDetail) => self.view.artist_detail.as_ref().map(|detail| {
+                if self.view.artist_detail_left_focused {
+                    return ActionTarget::artist(&detail.artist_id, &detail.name);
+                }
+                let sub_tab = self.view.artist_detail_sub_tab;
+                let index = self.view.artist_detail_selected;
+                let focused = if sub_tab == ArtistSubTab::TopTracks {
+                    detail.top_tracks.get(index).map(ActionTarget::track)
+                } else if sub_tab == ArtistSubTab::Similar {
+                    detail
+                        .similar_artists
+                        .get(index)
+                        .map(|a| ActionTarget::artist(&a.artist_id, &a.name))
+                } else {
+                    detail
+                        .albums_for_tab(sub_tab)
+                        .get(index)
+                        .map(|a| ActionTarget::album(&a.album_id, &a.title, &detail.name))
+                };
+                focused.unwrap_or_else(|| ActionTarget::artist(&detail.artist_id, &detail.name))
+            }),
+            Some(Overlay::GenreDetail { sub_tab, selected }) => {
+                self.view.genre_detail.as_ref().and_then(|detail| match sub_tab {
+                    GenreDetailSubTab::Tracks => detail.tracks.get(*selected).map(ActionTarget::track),
+                    GenreDetailSubTab::NewReleases => detail
+                        .new_releases
+                        .get(*selected)
+                        .map(|a| ActionTarget::album(&a.album_id, &a.title, &a.artist)),
+                    GenreDetailSubTab::Albums => detail
+                        .albums
+                        .get(*selected)
+                        .map(|a| ActionTarget::album(&a.album_id, &a.title, &a.artist)),
+                    GenreDetailSubTab::Artists => detail
+                        .artists
+                        .get(*selected)
+                        .map(|a| ActionTarget::artist(&a.artist_id, &a.name)),
+                    GenreDetailSubTab::Playlists => detail
+                        .playlists
+                        .get(*selected)
+                        .map(|p| ActionTarget::playlist(&p.playlist_id, &p.title)),
+                    GenreDetailSubTab::Radios => None,
+                })
+            }
+            Some(Overlay::WaitingList { selected }) => {
+                self.view.queue.get(*selected).map(ActionTarget::track)
+            }
+            Some(Overlay::OfflineDetail {
+                playlist,
+                index,
+                selected,
+            }) => {
+                let tracks = self.view.offline_detail_tracks(*playlist, *index);
+                if let Some((_, track)) = tracks.get(*selected) {
+                    Some(ActionTarget::track(track))
+                } else if *playlist {
+                    self.view
+                        .offline_playlists
+                        .get(*index)
+                        .map(|p| ActionTarget::playlist(&p.playlist_id, &p.title))
+                } else {
+                    self.view
+                        .offline_albums
+                        .get(*index)
+                        .map(|a| ActionTarget::album(&a.album_id, &a.title, &a.artist))
+                }
+            }
+            None => {
+                if self.view.queue_visible && self.view.queue_focused {
+                    self.view
+                        .queue
+                        .get(self.view.queue_selected)
+                        .map(ActionTarget::track)
+                } else {
+                    match self.view.active_tab {
+                        ActiveTab::Search => self
+                            .view
+                            .search_display
+                            .get(self.view.search_selected)
+                            .and_then(ActionTarget::from_display_item),
+                        ActiveTab::Favorites => self
+                            .view
+                            .favorites_selected_item()
+                            .and_then(ActionTarget::from_display_item),
+                        ActiveTab::Explore
+                            if self.view.explore_category == ExploreCategory::Discovery =>
+                        {
+                            self.view
+                                .new_releases
+                                .get(self.view.new_releases_selected)
+                                .map(|a| ActionTarget::album(&a.album_id, &a.title, &a.artist))
+                        }
+                        ActiveTab::Downloads => self.offline_popup_target().map(|t| match t {
+                            PopupTarget::Track(track) => ActionTarget::track(&track),
+                            PopupTarget::Album {
+                                album_id,
+                                title,
+                                artist,
+                            } => ActionTarget::album(album_id, title, artist),
+                            PopupTarget::Playlist {
+                                playlist_id, title, ..
+                            } => ActionTarget::playlist(playlist_id, title),
+                            PopupTarget::Artist { artist_id, name } => {
+                                ActionTarget::artist(artist_id, name)
+                            }
+                        }),
+                        _ => None,
+                    }
+                }
+            }
             _ => None,
         };
 
-        if let Some(ref item) = display_item {
-            if let Some(ref track) = item.track {
-                return Some(crate::custom_actions::ActionTarget {
-                    kind: "track",
-                    id: track.track_id.clone(),
-                    url: format!("https://www.deezer.com/track/{}", track.track_id),
-                    title: track.title.clone(),
-                    artist: track.artist.clone(),
-                });
-            }
-            if let Some(ref album_id) = item.album_id {
-                return Some(crate::custom_actions::ActionTarget {
-                    kind: "album",
-                    id: album_id.clone(),
-                    url: format!("https://www.deezer.com/album/{album_id}"),
-                    title: item.col1.clone(),
-                    artist: item.col2.clone(),
-                });
-            }
-            if let Some(ref playlist_id) = item.playlist_id {
-                return Some(crate::custom_actions::ActionTarget {
-                    kind: "playlist",
-                    id: playlist_id.clone(),
-                    url: format!("https://www.deezer.com/playlist/{playlist_id}"),
-                    title: item.col1.clone(),
-                    artist: String::new(),
-                });
-            }
-            if let Some(ref artist_id) = item.artist_id {
-                return Some(crate::custom_actions::ActionTarget {
-                    kind: "artist",
-                    id: artist_id.clone(),
-                    url: format!("https://www.deezer.com/artist/{artist_id}"),
-                    title: item.col1.clone(),
-                    artist: String::new(),
-                });
-            }
-        }
-
-        self.view.current_track.as_ref().map(|track| {
-            crate::custom_actions::ActionTarget {
-                kind: "track",
-                id: track.track_id.clone(),
-                url: format!("https://www.deezer.com/track/{}", track.track_id),
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-            }
-        })
+        target.or_else(|| self.view.current_track.as_ref().map(ActionTarget::track))
     }
 
     /// What the Downloads tab cursor is pointing at: a stand-alone track, a
@@ -4988,36 +5094,6 @@ impl Client {
                             self.view.artist_detail_selected = 0;
                             return KeyAction::SendCommand(Command::GetArtistDetail { artist_id });
                         }
-                    }
-                }
-                KeyAction::Continue
-            }
-            // User-configured custom action hooks on album detail
-            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
-                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
-                    let target = self.view.album_detail.as_ref().map(|detail| {
-                        if k.chars().next().is_some_and(|ch| ch.is_uppercase()) {
-                            if let Some(track) = detail.tracks.get(self.view.album_detail_selected)
-                            {
-                                return crate::custom_actions::ActionTarget {
-                                    kind: "track",
-                                    id: track.track_id.clone(),
-                                    url: format!("https://www.deezer.com/track/{}", track.track_id),
-                                    title: track.title.clone(),
-                                    artist: track.artist.clone(),
-                                };
-                            }
-                        }
-                        crate::custom_actions::ActionTarget {
-                            kind: "album",
-                            id: detail.album_id.clone(),
-                            url: format!("https://www.deezer.com/album/{}", detail.album_id),
-                            title: detail.title.clone(),
-                            artist: detail.artist.clone(),
-                        }
-                    });
-                    if let Some(target) = target {
-                        self.run_custom_action(k, template, target);
                     }
                 }
                 KeyAction::Continue
@@ -5181,50 +5257,6 @@ impl Client {
             // Open waiting list on top of artist detail
             KeyCode::Char('w') => {
                 self.view.push_overlay(Overlay::WaitingList { selected: 0 });
-                KeyAction::Continue
-            }
-            // User-configured custom action hooks on artist detail
-            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
-                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
-                    let sub_tab = self.view.artist_detail_sub_tab;
-                    let index = self.view.artist_detail_selected;
-                    let target = self.view.artist_detail.as_ref().and_then(|detail| {
-                        if sub_tab == ArtistSubTab::TopTracks {
-                            detail.top_tracks.get(index).map(|t| {
-                                crate::custom_actions::ActionTarget {
-                                    kind: "track",
-                                    id: t.track_id.clone(),
-                                    url: format!("https://www.deezer.com/track/{}", t.track_id),
-                                    title: t.title.clone(),
-                                    artist: t.artist.clone(),
-                                }
-                            })
-                        } else if sub_tab == ArtistSubTab::Similar {
-                            detail.similar_artists.get(index).map(|a| {
-                                crate::custom_actions::ActionTarget {
-                                    kind: "artist",
-                                    id: a.artist_id.clone(),
-                                    url: format!("https://www.deezer.com/artist/{}", a.artist_id),
-                                    title: a.name.clone(),
-                                    artist: String::new(),
-                                }
-                            })
-                        } else {
-                            detail.albums_for_tab(sub_tab).get(index).map(|a| {
-                                crate::custom_actions::ActionTarget {
-                                    kind: "album",
-                                    id: a.album_id.clone(),
-                                    url: format!("https://www.deezer.com/album/{}", a.album_id),
-                                    title: a.title.clone(),
-                                    artist: detail.name.clone(),
-                                }
-                            })
-                        }
-                    });
-                    if let Some(target) = target {
-                        self.run_custom_action(k, template, target);
-                    }
-                }
                 KeyAction::Continue
             }
             // Player controls (play/pause, prev/next, shuffle, repeat,
@@ -5413,35 +5445,6 @@ impl Client {
                 }
                 None => KeyAction::Continue,
             },
-            // User-configured custom action hooks on playlist detail
-            KeyCode::Char(c) if self.lookup_custom_action(c, key.modifiers).is_some() => {
-                if let Some((k, template)) = self.lookup_custom_action(c, key.modifiers) {
-                    let target = self.view.playlist_detail.as_ref().map(|detail| {
-                        if k.chars().next().is_some_and(|ch| ch.is_uppercase()) {
-                            if let Some((_, track)) = focused {
-                                return crate::custom_actions::ActionTarget {
-                                    kind: "track",
-                                    id: track.track_id.clone(),
-                                    url: format!("https://www.deezer.com/track/{}", track.track_id),
-                                    title: track.title.clone(),
-                                    artist: track.artist.clone(),
-                                };
-                            }
-                        }
-                        crate::custom_actions::ActionTarget {
-                            kind: "playlist",
-                            id: detail.playlist_id.clone(),
-                            url: format!("https://www.deezer.com/playlist/{}", detail.playlist_id),
-                            title: detail.title.clone(),
-                            artist: String::new(),
-                        }
-                    });
-                    if let Some(target) = target {
-                        self.run_custom_action(k, template, target);
-                    }
-                }
-                KeyAction::Continue
-            }
             // Download the whole playlist for offline mode (same as `d` on an album)
             KeyCode::Char('d') => {
                 if let Some(ref detail) = self.view.playlist_detail {
@@ -8742,5 +8745,116 @@ mod tests {
             Some(Overlay::ThemePicker { selected }) if selected == last
         ));
         assert_eq!(Theme::current(), ThemeId::ALL[last]);
+    }
+
+    #[tokio::test]
+    async fn custom_actions_only_accept_digits_1_to_9_and_do_not_shadow_builtins() {
+        use deezer_core::api::models::{AlbumData, AlbumDetail, PlaylistDetail};
+        use deezer_core::config::CustomActionCommand;
+
+        let track = TrackData {
+            track_id: "101".into(),
+            title: "Around the World".into(),
+            artist: "Daft Punk".into(),
+            artist_id: Some("27".into()),
+            album: "Homework".into(),
+            duration: "429".into(),
+            album_picture: String::new(),
+            album_id: Some("302127".into()),
+            track_token: None,
+            md5_origin: String::new(),
+            fallback: None,
+            direct_stream_url: None,
+            date_add: 0,
+        };
+
+        let mut client = test_client(&DaemonSnapshot {
+            screen: Screen::Main,
+            active_tab: ActiveTab::Explore,
+            explore_category: ExploreCategory::Discovery,
+            current_track: Some(track.clone()),
+            new_releases: vec![AlbumData {
+                album_id: "555".into(),
+                title: "Random Access Memories".into(),
+                artist: "Daft Punk".into(),
+                nb_tracks: 13,
+                release_date: "2013-05-17".into(),
+                nb_fan: 1000,
+            }],
+            ..DaemonSnapshot::default()
+        });
+
+        let mut raw = std::collections::BTreeMap::new();
+        raw.insert(
+            "1".into(),
+            CustomActionCommand::Args(vec!["echo".into(), "{url}".into()]),
+        );
+        raw.insert(
+            "o".into(),
+            CustomActionCommand::Shell("echo should-be-ignored".into()),
+        );
+        raw.insert(
+            "0".into(),
+            CustomActionCommand::Shell("echo should-be-ignored".into()),
+        );
+        client.view.custom_actions = crate::custom_actions::filter_valid_actions(raw);
+
+        // Only "1" survives filtering
+        assert!(client.lookup_custom_action('1', KeyModifiers::NONE).is_some());
+        assert!(client.lookup_custom_action('o', KeyModifiers::NONE).is_none());
+        assert!(client.lookup_custom_action('0', KeyModifiers::NONE).is_none());
+        assert!(client.lookup_custom_action('1', KeyModifiers::CONTROL).is_none());
+
+        // Explore > Discovery targets the selected new release album
+        let target = client.focused_action_target().unwrap();
+        assert_eq!(target.kind, "album");
+        assert_eq!(target.id, "555");
+
+        // Album detail targets focused track, or album when left panel is focused
+        client.view.album_detail = Some(AlbumDetail {
+            album_id: "302127".into(),
+            title: "Homework".into(),
+            artist: "Daft Punk".into(),
+            nb_tracks: 1,
+            release_date: "1997-01-20".into(),
+            cover_url: String::new(),
+            label: String::new(),
+            tracks: vec![track.clone()],
+        });
+        client.view.overlay = Some(Overlay::AlbumDetail { from_artist: false });
+        client.view.album_detail_selected = 0;
+        client.view.album_detail_left_focused = false;
+        assert_eq!(client.focused_action_target().unwrap().kind, "track");
+        client.view.album_detail_left_focused = true;
+        assert_eq!(client.focused_action_target().unwrap().kind, "album");
+
+        // Built-in `o` still cycles playlist sort and is never shadowed
+        client.view.playlist_detail = Some(PlaylistDetail {
+            playlist_id: "777".into(),
+            title: "My Mix".into(),
+            creator: "Bob".into(),
+            nb_tracks: 1,
+            tracks: vec![track.clone()],
+        });
+        client.view.overlay = Some(Overlay::PlaylistDetail { selected: 0 });
+        let before = client.view.playlist_detail_sort;
+        client.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+        assert_ne!(client.view.playlist_detail_sort, before);
+
+        // Pressing `1` while typing in Search inserts '1' rather than triggering the action
+        client.view.overlay = None;
+        client.view.active_tab = ActiveTab::Search;
+        client.view.input_mode = InputMode::Typing;
+        client.view.toast = None;
+        client.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        assert_eq!(client.view.search_input, "1");
+        assert!(client.view.toast.is_none());
+
+        // Help overlay lists configured custom actions
+        client.view.input_mode = InputMode::Normal;
+        client.view.overlay = Some(Overlay::Help { scroll: 0 });
+        let help_text = drawn_text_sized(&mut client, 100, 60);
+        assert!(help_text.contains("Custom actions"));
+        assert!(help_text.contains("echo {url}"));
     }
 }

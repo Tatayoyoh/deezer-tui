@@ -13,6 +13,31 @@ const APP_QUALIFIER: &str = "com";
 const APP_ORGANIZATION: &str = "deezer-tui";
 const APP_NAME: &str = "deezer-tui";
 
+/// A user-defined external command bound to a numeric key (`"1"`..=`"9"`).
+///
+/// The recommended format is an argument list (`["wl-copy", "{url}"]`), which
+/// executes the program directly without invoking a shell. A plain command
+/// string (`"wl-copy {url}"`) is also supported and receives item metadata
+/// strictly through `DEEZER_*` environment variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CustomActionCommand {
+    /// Direct program + arguments (no shell, recommended).
+    Args(Vec<String>),
+    /// Shell command string (placeholders reference `DEEZER_*` env vars).
+    Shell(String),
+}
+
+impl CustomActionCommand {
+    /// Short human-readable preview of the configured command (for help/UI).
+    pub fn display_preview(&self) -> String {
+        match self {
+            Self::Args(args) => args.join(" "),
+            Self::Shell(cmd) => cmd.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -45,10 +70,11 @@ pub struct Config {
     /// Graphic equalizer settings (disabled by default).
     #[serde(default)]
     pub equalizer: EqSettings,
-    /// Optional user-defined shell commands keyed by a single character (e.g. `"y": "wl-copy {url}"`).
+    /// Optional user-defined external commands keyed by a digit `"1"`..=`"9"`.
+    /// Recommended: `["wl-copy", "{url}"]` (direct execution, no shell).
     /// Supported placeholders: `{url}`, `{id}`, `{type}`, `{title}`, `{artist}`.
-    #[serde(default)]
-    pub custom_actions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_actions: BTreeMap<String, CustomActionCommand>,
 }
 
 fn default_quality() -> AudioQuality {
@@ -261,6 +287,41 @@ mod tests {
             .collect();
         assert_eq!(files, ["config.json"]);
         assert_eq!(Config::load_from(&path).arl.as_deref(), Some("arl"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn custom_actions_support_args_and_shell_and_skip_when_empty() {
+        // Default config omits `custom_actions` from JSON
+        let empty_json = serde_json::to_string(&Config::default()).unwrap();
+        assert!(!empty_json.contains("custom_actions"));
+
+        // Both array (recommended) and string formats deserialize cleanly
+        let raw = r#"{
+            "custom_actions": {
+                "1": ["wl-copy", "{url}"],
+                "2": "xdg-open {url}"
+            }
+        }"#;
+        let cfg: Config = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            cfg.custom_actions.get("1"),
+            Some(&CustomActionCommand::Args(vec![
+                "wl-copy".into(),
+                "{url}".into(),
+            ]))
+        );
+        assert_eq!(
+            cfg.custom_actions.get("2"),
+            Some(&CustomActionCommand::Shell("xdg-open {url}".into()))
+        );
+
+        // Survives Config::update_at writes by other fields
+        let path = temp_config("custom-actions");
+        cfg.save_to(&path).unwrap();
+        Config::update_at(&path, |c| c.volume = 0.5).unwrap();
+        let reloaded = Config::load_from(&path);
+        assert_eq!(reloaded.custom_actions, cfg.custom_actions);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -758,8 +758,28 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
         shortcuts.retain(|(_, desc)| *desc != s.help_like_focused);
     }
 
+    // Owned list so we can append user-defined custom actions (1..9) when configured.
+    let mut rows: Vec<(Option<String>, String)> = shortcuts
+        .into_iter()
+        .map(|(k, d)| (k.map(str::to_string), d.to_string()))
+        .collect();
+    if !view.custom_actions.is_empty() {
+        rows.push((None, "Custom actions".to_string()));
+        for (key, cmd) in &view.custom_actions {
+            let preview = cmd.display_preview();
+            let truncated = if preview.chars().count() > 34 {
+                let mut s: String = preview.chars().take(33).collect();
+                s.push('…');
+                s
+            } else {
+                preview
+            };
+            rows.push((Some(key.clone()), truncated));
+        }
+    }
+
     let area = frame.area();
-    let ideal_height = shortcuts.len() as u16 + 4;
+    let ideal_height = rows.len() as u16 + 4;
     let popup_area = centered_rect(60, ideal_height, area);
 
     frame.render_widget(Clear, popup_area);
@@ -775,7 +795,7 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
     frame.render_widget(block, popup_area);
     view.record_modal(popup_area);
 
-    let items: Vec<ListItem> = shortcuts
+    let items: Vec<ListItem> = rows
         .iter()
         .map(|(key, desc)| match key {
             Some(k) => {
@@ -785,9 +805,9 @@ fn draw_help_overlay(frame: &mut Frame, view: &ViewState, scroll: usize) -> usiz
                 let pad = 22usize.saturating_sub(k.chars().count());
                 ListItem::new(Line::from(vec![
                     Span::raw("  "),
-                    Span::styled(*k, key_style),
+                    Span::styled(k.as_str(), key_style),
                     Span::raw(" ".repeat(pad)),
-                    Span::styled(*desc, Theme::text()),
+                    Span::styled(desc.as_str(), Theme::text()),
                 ]))
             }
             None => ListItem::new(Line::from(Span::styled(
