@@ -1861,20 +1861,15 @@ fn is_stale_api_token(err: &DeezerError) -> bool {
 /// True for the errors a fresh JWT can plausibly resolve.
 ///
 /// Deezer reports an expired pipe.deezer.com token as a GraphQL error message
-/// ("JWT token has expired, please reauthenticate") rather than a status code,
-/// so the message has to be matched. Kept narrow on purpose: a retry must not
-/// be triggered by unrelated GraphQL failures.
+/// rather than a status code, so the message has to be matched. Its wording
+/// changes ("JWT token has expired, please reauthenticate", then "Given jwt
+/// token is not valid anymore, please refresh it or re-authenticate"), so only
+/// the mention of the JWT is relied on. Unrelated GraphQL failures do not name
+/// it, and the caller retries only once.
 fn is_stale_jwt(err: &DeezerError) -> bool {
     match err {
-        // Raised by graphql_attempt itself for a 401/403.
-        DeezerError::Auth(msg) => msg.to_ascii_lowercase().contains("jwt"),
-        DeezerError::Api(msg) => {
-            let msg = msg.to_ascii_lowercase();
-            msg.contains("jwt")
-                && (msg.contains("expired")
-                    || msg.contains("reauthenticate")
-                    || msg.contains("invalid"))
-        }
+        // Auth is raised by graphql_attempt itself for a 401/403.
+        DeezerError::Auth(msg) | DeezerError::Api(msg) => msg.to_ascii_lowercase().contains("jwt"),
         _ => false,
     }
 }
@@ -1926,6 +1921,10 @@ mod tests {
         // The message Deezer actually returns, as reported in #14.
         assert!(is_stale_jwt(&DeezerError::Api(
             "GraphQL error: JWT token has expired, please reauthenticate".into()
+        )));
+        // Reworded by Deezer, seen in December 2026.
+        assert!(is_stale_jwt(&DeezerError::Api(
+            "GraphQL error: Given jwt token is not valid anymore, please refresh it or re-authenticate".into()
         )));
         // The 401/403 path raises Auth instead.
         assert!(is_stale_jwt(&DeezerError::Auth(
