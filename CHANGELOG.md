@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Moods no longer stop playing or fail to load with "jwt token is not valid anymore" after the app has been running for a while
+
 ## [2.0.0] - 2026-12-19
 
 ### Added
