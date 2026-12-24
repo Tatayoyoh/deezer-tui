@@ -1,5 +1,6 @@
 mod client;
 mod completions;
+mod custom_actions;
 mod daemon;
 mod favorites_cache;
 mod i18n;
