@@ -2189,6 +2189,8 @@ pub struct Client {
     /// Channel for background custom action completion notifications.
     custom_action_tx: mpsc::UnboundedSender<crate::custom_actions::CustomActionEvent>,
     custom_action_rx: mpsc::UnboundedReceiver<crate::custom_actions::CustomActionEvent>,
+    /// Buffer for Vim-style `:q` / `:wq` commands in normal mode.
+    vim_cmd: Option<String>,
 }
 
 /// Put the tty back in raw mode if something took it out behind our back.
@@ -2268,6 +2270,7 @@ impl Client {
             last_terminal_title: String::new(),
             custom_action_tx,
             custom_action_rx,
+            vim_cmd: None,
         })
     }
 
@@ -2838,6 +2841,36 @@ impl Client {
             });
 
         let drawer_mnemonics = crate::ui::sidebar::drawer_mnemonics_active(&self.view);
+
+        if !self.view.is_text_input_active() && !popup_typing {
+            if let Some(mut cmd) = self.vim_cmd.take() {
+                match key.code {
+                    KeyCode::Enter => {
+                        if matches!(cmd.as_str(), "q" | "q!" | "wq" | "wq!" | "x" | "quit" | "exit") {
+                            return KeyAction::Quit;
+                        }
+                    }
+                    KeyCode::Esc => {}
+                    KeyCode::Backspace => {
+                        if cmd.pop().is_some() {
+                            self.vim_cmd = Some(cmd);
+                        }
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        cmd.push(c);
+                        self.vim_cmd = Some(cmd);
+                    }
+                    _ => {}
+                }
+                return KeyAction::Continue;
+            }
+            if key.code == KeyCode::Char(':') && !key.modifiers.contains(KeyModifiers::CONTROL) {
+                self.vim_cmd = Some(String::new());
+                return KeyAction::Continue;
+            }
+        } else {
+            self.vim_cmd = None;
+        }
 
         // ? : toggle help overlay (not during text input or narrow sidebar drawer)
         if key.code == KeyCode::Char('?')
@@ -7344,6 +7377,7 @@ mod tests {
             last_terminal_title: String::new(),
             custom_action_tx,
             custom_action_rx,
+            vim_cmd: None,
         }
     }
 
